@@ -75,7 +75,6 @@ class GeminiAdapter(ChatAdapter):
             ],
             "login_indicator": [
                 "[data-signin-button]",
-                'a[href*="accounts.google.com"]',
                 'button:has-text("Sign in")',
                 ".signin-button",
             ],
