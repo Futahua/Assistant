@@ -6,12 +6,11 @@ from pathlib import Path
 
 # Add paths
 _SCRIPT_DIR = Path(__file__).resolve().parent
-sys.path.append(str(_SCRIPT_DIR))
-sys.path.append(str(_SCRIPT_DIR.parent))
+sys.path.append(str(_SCRIPT_DIR.parent))  # Add discord directory
 
-from browser_manager import BrowserManager
-from config import BrowserConfig
-from stealth import STEALTH_ARGS
+from browser_automation.browser_manager import BrowserManager
+from browser_automation.config import BrowserConfig
+from browser_automation.stealth import STEALTH_ARGS
 from playwright.async_api import async_playwright
 
 async def main():
