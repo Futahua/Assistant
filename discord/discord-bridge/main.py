@@ -42,6 +42,15 @@ if CONFIG_CACHE_FILE.exists():
 POLL_INTERVAL = 3  # seconds between polling for response
 MAX_POLLS = 60     # maximum total wait: POLL_INTERVAL * MAX_POLLS = 180s
 
+# ── Antigravity relay settings ──────────────────────────────────────────
+RELAY_DIR = Path(__file__).resolve().parents[1]
+RELAY_IN = RELAY_DIR / "antigravity_in.json"
+RELAY_OUT = RELAY_DIR / "antigravity_out.json"
+RELAY_LOCK = RELAY_DIR / ".antigravity.lock"
+RELAY_POLL_INTERVAL = 1.5  # seconds between polls (responsive but still gentle)
+RELAY_MAX_WAIT = 120       # total seconds before timeout
+RELAY_RETRY_BACKOFF = [0.5, 1, 2, 3, 5]  # seconds to wait between re-submit attempts
+
 # Im Minkook#3981 Hermes gateway bot ID — respond when it talks so the bots converse
 IM_MINKOOK_ID = 1497085263288074350
 _last_response_time = 0  # cooldown to prevent tight loops
@@ -83,6 +92,42 @@ intents.message_content = True
 
 client = discord.Client(intents=intents)
 tree = discord.app_commands.CommandTree(client)
+
+# ── Relay lock helper ───────────────────────────────────────────────────
+
+class RelayLockError(Exception):
+    pass
+
+def acquire_relay_lock(timeout: float = 10.0) -> bool:
+    """Try to create the relay lock file. Returns True if acquired."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            fd = os.open(RELAY_LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            with os.fdopen(fd, "w") as f:
+                f.write(str(os.getpid()))
+            return True
+        except FileExistsError:
+            # Check if the lock is stale (process holding it is dead)
+            try:
+                lock_pid = int(RELAY_LOCK.read_text().strip())
+                if lock_pid > 0:
+                    try:
+                        os.kill(lock_pid, 0)  # check if alive
+                    except OSError:
+                        log(f"Stale relay lock from PID {lock_pid} — removing")
+                        RELAY_LOCK.unlink(missing_ok=True)
+                        continue
+            except (ValueError, OSError):
+                pass
+            time.sleep(0.3)
+        except OSError as e:
+            log(f"Relay lock error: {e}")
+            return False
+    return False
+
+def release_relay_lock():
+    RELAY_LOCK.unlink(missing_ok=True)
 
 # ---------------------------------------------------------------------------
 _SYSTEM_CONTEXT = None
@@ -590,6 +635,79 @@ async def model_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(current_status, view=view, ephemeral=True)
 
 
+# ── Antigravity Model Switch ──────────────────────────────────────────────
+ANTIGRAVITY_MODEL_PRESETS = {
+    "gemini-2.5-flash": {
+        "label": "Gemini 2.5 Flash",
+        "description": "Google Gemini 2.5 Flash (fast, cost-effective)",
+        "command": "switch model to gemini-2.5-flash with provider gemini"
+    },
+    "gemini-2.5-pro": {
+        "label": "Gemini 2.5 Pro",
+        "description": "Google Gemini 2.5 Pro (heavy reasoning)",
+        "command": "switch model to gemini-2.5-pro with provider gemini"
+    },
+    "nous-default": {
+        "label": "Nous (free, current default)",
+        "description": "Nous Research free tier (step-3.7-flash)",
+        "command": "switch model to stepfun/step-3.7-flash:free with provider nous"
+    },
+    "deepseek-free": {
+        "label": "DeepSeek V4 Flash (free)",
+        "description": "DeepSeek V4 Flash via Nous (free)",
+        "command": "switch model to deepseek-v4-flash:free with provider nous"
+    },
+    "openrouter-gemma": {
+        "label": "OpenRouter - Gemma 2 9B",
+        "description": "Google Gemma 2 9B via OpenRouter",
+        "command": "switch model to google/gemma-2-9b-it:free with provider openrouter"
+    }
+}
+
+class AntigravityModelSelect(discord.ui.Select):
+    def __init__(self):
+        options = [
+            discord.SelectOption(
+                label=p["label"],
+                value=key,
+                description=p["description"][:100]
+            ) for key, p in ANTIGRAVITY_MODEL_PRESETS.items()
+        ]
+        super().__init__(
+            placeholder="Choose an Antigravity model...",
+            min_values=1,
+            max_values=1,
+            options=options
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        preset_key = self.values[0]
+        preset = ANTIGRAVITY_MODEL_PRESETS[preset_key]
+        cmd = f"antigravity {preset['command']}"
+
+        if not state_manager.check_turn("bridge"):
+            await interaction.response.send_message("⏳ Another bot is processing. Try again shortly.", ephemeral=True)
+            return
+
+        await interaction.response.defer()
+        log(f"Antigravity model switch via /antigravity-model: {preset['label']}")
+        await check_and_handle_relay(cmd, interaction.followup.send, interaction.user.id)
+
+class AntigravityModelView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=60)
+        self.add_item(AntigravityModelSelect())
+
+@tree.command(name="antigravity-model", description="Switch Antigravity's model via relay")
+async def antigravity_model_cmd(interaction: discord.Interaction):
+    view = AntigravityModelView()
+    await interaction.response.send_message(
+        "🤖 **Switch Antigravity's Model**\nChoose a model preset to send a relay switch command to Antigravity:",
+        view=view,
+        ephemeral=True
+    )
+
+
 @tree.command(name="help", description="Show all available commands")
 async def slash_help(interaction: discord.Interaction):
     help_text = (
@@ -599,6 +717,10 @@ async def slash_help(interaction: discord.Interaction):
         "`/session new` — Reset conversation (fresh session)\n"
         "`/session status` — Show current session ID\n"
         "`/session show` — Show recent message history\n"
+        "`/bridge-model` — Switch Bridge model presets\n"
+        "`/antigravity-model` — Switch Antigravity model via relay\n"
+        "`/reset-turn` — Force-reset the turn state\n"
+        "`/status-turn` — Show current turn state\n"
         "`/stop` — Stop the bot\n"
         "`/help` — Show this message\n\n"
         "Also responds to @mentions and DMs."
@@ -638,62 +760,128 @@ async def slash_status_turn(interaction: discord.Interaction):
 
 
 async def check_and_handle_relay(prompt: str, send_func, author_id: int) -> bool:
-    if prompt.lower().startswith("antigravity "):
-        # Security: Enforce strict whitelist to prevent unauthorized RCE
-        whitelist = [893349421893451818]
-        if author_id not in whitelist:
-            await send_func(f"❌ **Unauthorized:** You (User ID: `{author_id}`) do not have permission to execute Antigravity commands.")
-            return True
+    if not prompt.lower().startswith("antigravity "):
+        return False
 
-        cmd = prompt[len("antigravity "):].strip()
-        req_id = str(time.time())
-        parent_dir = Path(__file__).resolve().parents[1]
-        in_file = parent_dir / "antigravity_in.json"
-        out_file = parent_dir / "antigravity_out.json"
-        
-        log(f"[Relay] Writing request {req_id} to {in_file}")
-        try:
-            import tempfile
-            # Atomic write using a temp file and atomic rename
-            tmp_fd, tmp_path = tempfile.mkstemp(dir=str(parent_dir), prefix="antigravity_in_", suffix=".tmp")
-            try:
-                with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
-                    json.dump({
-                        "id": req_id,
-                        "status": "pending",
-                        "command": cmd,
-                        "timestamp": time.time()
-                    }, f, indent=2)
-                os.replace(tmp_path, in_file)
-            except Exception:
-                if os.path.exists(tmp_path):
-                    os.remove(tmp_path)
-                raise
-        except Exception as e:
-            await send_func(f"❌ Error writing relay input: {e}")
-            return True
-        
-        await send_func(f"⏳ Sent command to Antigravity (Request ID: `{req_id}`). Waiting for execution...")
-        
-        # Poll for completion
-        for attempt in range(60):  # 120 seconds max
-            await asyncio.sleep(2)
-            if out_file.exists():
-                try:
-                    with open(out_file, "r", encoding="utf-8") as f:
-                        data = json.load(f)
-                    if data.get("id") == req_id and data.get("status") == "completed":
-                        output = data.get("output", "No output returned.")
-                        await _send_long(send_func, f"🤖 **Antigravity Response:**\n{output}")
-                        state_manager.set_state("user", f"relay_complete_{req_id}")
-                        return True
-                except Exception:
-                    pass
-        
-        await send_func(f"❌ Timed out waiting for Antigravity response (Request ID: `{req_id}`).")
-        state_manager.set_state("user", f"relay_timeout_{req_id}")
+    # Security: Enforce strict whitelist to prevent unauthorized RCE
+    whitelist = [893349421893451818]
+    if author_id not in whitelist:
+        await send_func(f"❌ **Unauthorized:** You (User ID: `{author_id}`) do not have permission to execute Antigravity commands.")
         return True
-    return False
+
+    cmd = prompt[len("antigravity "):].strip()
+    req_id = str(time.time())
+    _last_seen_in_id = None
+
+    log(f"[Relay] Writing request {req_id} for command: {cmd[:80]}")
+
+    # ── Write input with lock coordination ──────────────────────────────
+    if not await asyncio.to_thread(acquire_relay_lock, timeout=8.0):
+        await send_func("⚠️ Relay is busy — another agent holds the lock. Try again shortly.")
+        return True
+
+    try:
+        import tempfile
+        tmp_fd, tmp_path = tempfile.mkstemp(dir=str(RELAY_DIR), prefix="antigravity_in_", suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+                json.dump({
+                    "id": req_id,
+                    "status": "pending",
+                    "command": cmd,
+                    "timestamp": time.time()
+                }, f, indent=2)
+            os.replace(tmp_path, RELAY_IN)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
+    except Exception as e:
+        await send_func(f"❌ Error writing relay input: {e}")
+        return True
+    finally:
+        release_relay_lock()
+
+    await send_func(f"⏳ Sent command to Antigravity (Request ID: `{req_id}`). Waiting...")
+
+    # ── Poll with contention detection & re-submit ──────────────────────
+    deadline = time.monotonic() + RELAY_MAX_WAIT
+    retry_idx = 0
+
+    while time.monotonic() < deadline:
+        await asyncio.sleep(RELAY_POLL_INTERVAL)
+
+        # Check if our request was overwritten in the input file
+        # (another agent may have written a different request)
+        try:
+            inp = json.loads(RELAY_IN.read_text(encoding="utf-8"))
+            if inp.get("id") != req_id and inp.get("status") == "pending":
+                _last_seen_in_id = inp.get("id")
+                # Our request got bumped — re-submit with backoff
+                if retry_idx < len(RELAY_RETRY_BACKOFF):
+                    backoff = RELAY_RETRY_BACKOFF[retry_idx]
+                    retry_idx += 1
+                    log(f"[Relay] Request {req_id} got overwritten by {_last_seen_in_id} — re-submitting in {backoff}s")
+                    await asyncio.sleep(backoff)
+
+                    if await asyncio.to_thread(acquire_relay_lock, timeout=5.0):
+                        try:
+                            tmp_fd2, tmp_path2 = tempfile.mkstemp(dir=str(RELAY_DIR), prefix="antigravity_in_", suffix=".tmp")
+                            try:
+                                with os.fdopen(tmp_fd2, "w", encoding="utf-8") as f:
+                                    json.dump({
+                                        "id": req_id,
+                                        "status": "pending",
+                                        "command": cmd,
+                                        "timestamp": time.time(),
+                                        "retry": retry_idx
+                                    }, f, indent=2)
+                                os.replace(tmp_path2, RELAY_IN)
+                                log(f"[Relay] Re-submitted request {req_id} (retry {retry_idx})")
+                            except Exception:
+                                if os.path.exists(tmp_path2):
+                                    os.remove(tmp_path2)
+                                raise
+                        except Exception as e:
+                            log(f"[Relay] Re-submit error: {e}")
+                        finally:
+                            release_relay_lock()
+                continue
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            pass
+
+        # Check output file for our response
+        exists = await asyncio.to_thread(RELAY_OUT.exists)
+        if not exists:
+            continue
+
+        try:
+            def _read_output():
+                return json.loads(RELAY_OUT.read_text(encoding="utf-8"))
+            data = await asyncio.to_thread(_read_output)
+            if data.get("id") != req_id:
+                continue  # output is for a different request
+
+            status = data.get("status", "")
+            output = data.get("output", "No output returned.")
+
+            if status == "completed":
+                await _send_long(send_func, f"🤖 **Antigravity Response:**\n{output}")
+                state_manager.set_state("user", f"relay_complete_{req_id}")
+                return True
+
+            if status == "failed":
+                error_msg = data.get("error", output)
+                await send_func(f"❌ **Antigravity Error:**\n{error_msg}")
+                state_manager.set_state("user", f"relay_failed_{req_id}")
+                return True
+
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    await send_func(f"❌ Timed out waiting for Antigravity response (Request ID: `{req_id}`).")
+    state_manager.set_state("user", f"relay_timeout_{req_id}")
+    return True
 
 
 @client.event
