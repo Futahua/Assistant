@@ -1,6 +1,6 @@
 """ChatGPT web-UI adapter for browser-based interaction.
 
-Drives https://chat.openai.com through Playwright, translating the
+Drives https://chatgpt.com through Playwright, translating the
 abstract ``ChatAdapter`` interface into concrete CSS-selector look-ups,
 human-like input, and streaming-aware response extraction.
 """
@@ -24,7 +24,7 @@ class ChatGPTAdapter(ChatAdapter):
     """Adapter for interacting with the ChatGPT web interface."""
 
     provider: str = "chatgpt"
-    url: str = "https://chat.openai.com"
+    url: str = "https://chatgpt.com"
 
     # ------------------------------------------------------------------
     # Selectors

@@ -69,7 +69,7 @@ class BrowserManager:
         self.locks: dict[str, asyncio.Lock] = {}
 
         # Initialize adapters
-        self.adapters["chatgpt"] = ChatGPTAdapter("chatgpt", "https://chat.openai.com", self.config)
+        self.adapters["chatgpt"] = ChatGPTAdapter("chatgpt", "https://chatgpt.com", self.config)
         self.adapters["claude"] = ClaudeAdapter("claude", "https://claude.ai/new", self.config)
         self.adapters["gemini"] = GeminiAdapter("gemini", "https://gemini.google.com/app", self.config)
 
