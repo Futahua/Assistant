@@ -337,6 +337,12 @@ async def _process_web_llm(sink, provider: str, prompt: str):
         result = await browser_mgr.query(provider, prompt)
         if result.success:
             await _send_long(sink, result.response)
+            if hasattr(result, "file_paths") and result.file_paths:
+                files = [discord.File(path) for path in result.file_paths]
+                try:
+                    await sink(files=files)
+                except Exception as e:
+                    log(f"Failed to send query files: {e}")
         else:
             msg = f"❌ Browser automation query failed via {result.provider}: {result.error}"
             await sink(msg)
@@ -824,6 +830,12 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
         if result.success:
             state_manager.transition_by_response(result.response, "bridge")
             await _send_long(interaction.followup.send, result.response)
+            if hasattr(result, "file_paths") and result.file_paths:
+                files = [discord.File(path) for path in result.file_paths]
+                try:
+                    await interaction.followup.send(files=files)
+                except Exception as e:
+                    log(f"Failed to send query files: {e}")
         else:
             msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
             if result.screenshot_path:
@@ -1252,6 +1264,12 @@ async def on_message(message):
                         if result.success:
                             state_manager.transition_by_response(result.response, "bridge")
                             await _send_long(message.channel.send, result.response)
+                            if hasattr(result, "file_paths") and result.file_paths:
+                                files = [discord.File(path) for path in result.file_paths]
+                                try:
+                                    await message.channel.send(files=files)
+                                except Exception as e:
+                                    await message.channel.send(f"❌ Failed to send files: {e}")
                         else:
                             msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
                             if result.screenshot_path:

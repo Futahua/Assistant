@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -40,6 +40,7 @@ class BrowserQueryResult:
     success: bool
     error: str | None = None
     screenshot_path: Path | None = None
+    file_paths: list[str] = field(default_factory=list)
 
 
 class BrowserManager:
@@ -331,6 +332,47 @@ class BrowserManager:
                     # 4. Wait for and extract response
                     response_text = await adapter.wait_for_response(page, timeout=timeout)
 
+                    # 4b. Scan for downloads inside the assistant response
+                    file_paths = []
+                    try:
+                        last_container = None
+                        selectors = adapter.get_selectors().get("response_container", [])
+                        for sel in selectors:
+                            loc = page.locator(sel)
+                            if await loc.count() > 0:
+                                last_container = loc.last
+                                break
+                        
+                        if last_container:
+                            download_elements = await last_container.locator(
+                                "button:has-text('Download'), a:has-text('Download'), [title*='Download'], [aria-label*='Download']"
+                            ).all()
+                            
+                            seen_htmls = set()
+                            for el in download_elements:
+                                if await el.is_visible():
+                                    html = await el.evaluate("el => el.outerHTML")
+                                    if html in seen_htmls:
+                                        continue
+                                    seen_htmls.add(html)
+                                    
+                                    logger.info("[%s] Found download element: %s. Clicking to download...", target_provider, html[:100])
+                                    try:
+                                        async with page.expect_download(timeout=10000) as download_info:
+                                            await el.click()
+                                        download = await download_info.value
+                                        
+                                        self.config.ensure_dirs()
+                                        filename = download.suggested_filename
+                                        dest_path = self.config.downloads_dir / filename
+                                        await download.save_as(str(dest_path))
+                                        file_paths.append(str(dest_path))
+                                        logger.info("[%s] Downloaded file successfully: %s", target_provider, dest_path)
+                                    except Exception as dl_err:
+                                        logger.warning("[%s] Failed to download from element: %s", target_provider, dl_err)
+                    except Exception as scan_err:
+                        logger.error("[%s] Error scanning for downloads: %s", target_provider, scan_err)
+
                     # 5. Check if the output indicates a rate limit or general error
                     rate_limit_msg = await adapter.detect_rate_limit(page)
                     if rate_limit_msg:
@@ -349,6 +391,7 @@ class BrowserManager:
                         provider=target_provider,
                         response=response_text,
                         success=True,
+                        file_paths=file_paths,
                     )
 
                 except Exception as e:

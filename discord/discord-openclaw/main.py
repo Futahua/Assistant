@@ -236,6 +236,14 @@ async def _process_openclaw_web_llm(send_func, provider: str, prompt: str, autho
                     response = f"{mention_str} {response}"
             state_manager.transition_by_response(response, "openclaw")
             await _send_long(send_func, response)
+            if hasattr(result, "file_paths") and result.file_paths:
+                import discord
+                files = [discord.File(path) for path in result.file_paths]
+                try:
+                    sink = send_func.send if hasattr(send_func, "send") else send_func
+                    await sink(files=files)
+                except Exception as e:
+                    log("ERROR", f"Failed to send query files: {e}")
         else:
             await send_func(f"❌ Browser automation query failed via {result.provider}: {result.error}")
     except Exception as e:
@@ -553,6 +561,13 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
         if result.success:
             state_manager.transition_by_response(result.response, "openclaw")
             await _send_long(interaction.followup, result.response)
+            if hasattr(result, "file_paths") and result.file_paths:
+                import discord
+                files = [discord.File(path) for path in result.file_paths]
+                try:
+                    await interaction.followup.send(files=files)
+                except Exception as e:
+                    await interaction.followup.send(f"❌ Failed to send files: {e}")
         else:
             msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
             if result.screenshot_path:

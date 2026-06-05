@@ -68,6 +68,9 @@ class BrowserConfig:
     screenshots_dir: Path = field(default_factory=lambda: _SCRIPT_DIR / "screenshots")
     """Directory for error screenshots."""
 
+    downloads_dir: Path = field(default_factory=lambda: _SCRIPT_DIR / "downloads")
+    """Directory for downloaded files."""
+
     # ------------------------------------------------------------------
     # Construction helpers
     # ------------------------------------------------------------------
@@ -134,6 +137,7 @@ class BrowserConfig:
             profiles_dir=_path("BROWSER_PROFILES_DIR", _SCRIPT_DIR / "profiles"),
             sessions_dir=_path("BROWSER_SESSIONS_DIR", _SCRIPT_DIR / "sessions"),
             screenshots_dir=_path("BROWSER_SCREENSHOTS_DIR", _SCRIPT_DIR / "screenshots"),
+            downloads_dir=_path("BROWSER_DOWNLOADS_DIR", _SCRIPT_DIR / "downloads"),
         )
 
         logger.debug("Loaded BrowserConfig from environment: %s", config)
@@ -144,8 +148,9 @@ class BrowserConfig:
     # ------------------------------------------------------------------
 
     def ensure_dirs(self) -> None:
-        """Create :attr:`profiles_dir`, :attr:`sessions_dir`, and
-        :attr:`screenshots_dir` if they do not already exist."""
-        for directory in (self.profiles_dir, self.sessions_dir, self.screenshots_dir):
+        """Create :attr:`profiles_dir`, :attr:`sessions_dir`, :attr:`screenshots_dir`,
+        and :attr:`downloads_dir` if they do not already exist."""
+        for directory in (self.profiles_dir, self.sessions_dir, self.screenshots_dir, self.downloads_dir):
             directory.mkdir(parents=True, exist_ok=True)
             logger.debug("Ensured directory exists: %s", directory)
+
