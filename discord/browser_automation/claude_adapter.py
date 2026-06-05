@@ -236,21 +236,14 @@ class ClaudeAdapter(ChatAdapter):
             # --- step 3: extract text from the last response container ---
             response_text = ""
             for sel in selectors["response_container"]:
-                try:
-                    containers = page.locator(sel)
-                    count = await containers.count()
-                    if count > 0:
-                        last = containers.nth(count - 1)
-                        response_text = (await last.inner_text()).strip()
-                        if response_text:
-                            logger.debug(
-                                "wait_for_response: captured %d chars from selector %r",
-                                len(response_text),
-                                sel,
-                            )
-                            break
-                except Exception:  # noqa: BLE001
-                    continue
+                response_text = await self._extract_markdown(page, sel)
+                if response_text:
+                    logger.debug(
+                        "wait_for_response: captured %d chars from selector %r",
+                        len(response_text),
+                        sel,
+                    )
+                    break
 
             # --- step 4: append artifact content if present ---
             artifact_text = await self._extract_artifact(page)

@@ -530,19 +530,19 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
 @client.tree.command(name="gemini", description="Query Gemini via browser automation")
 @app_commands.describe(prompt="Prompt to send to Gemini")
 async def slash_gemini(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm(interaction, "gemini", prompt)
+    await slash_web_llm.callback(interaction, "gemini", prompt)
 
 
 @client.tree.command(name="chatgpt", description="Query ChatGPT via browser automation")
 @app_commands.describe(prompt="Prompt to send to ChatGPT")
 async def slash_chatgpt(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm(interaction, "chatgpt", prompt)
+    await slash_web_llm.callback(interaction, "chatgpt", prompt)
 
 
 @client.tree.command(name="claude", description="Query Claude via browser automation")
 @app_commands.describe(prompt="Prompt to send to Claude")
 async def slash_claude(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm(interaction, "claude", prompt)
+    await slash_web_llm.callback(interaction, "claude", prompt)
 
 
 @client.tree.command(name="login", description="Launch manual login flow for a provider")

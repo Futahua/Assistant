@@ -476,46 +476,12 @@ class GeminiAdapter(ChatAdapter):
         container_selectors: list[str],
         target_index: int = -1,
     ) -> str:
-        """Return the text of the targeted (default most-recent) response container.
-
-        Tries Playwright ``nth()`` first, then shadow-DOM JS.
+        """Return the markdown representation of the targeted response container.
         """
         for sel in container_selectors:
-            try:
-                elements = page.locator(sel)
-                count = await elements.count()
-                if count > 0:
-                    if target_index >= 0:
-                        if target_index < count:
-                            idx = target_index
-                        else:
-                            # Target index container hasn't rendered for this selector yet
-                            continue
-                    else:
-                        idx = count - 1
-
-                    text = (await elements.nth(idx).inner_text()).strip()
-                    if text:
-                        return text
-            except Exception:
-                pass
-
-            # Shadow DOM fallback
-            texts = await self._js_get_all_texts(page, sel)
-            if texts:
-                if target_index >= 0:
-                    if target_index < len(texts):
-                        idx = target_index
-                    else:
-                        continue
-                else:
-                    idx = -1
-
-                last = texts[idx].strip()
-                if last:
-                    return last
-
-        logger.warning("_extract_last_response: could not extract text from any selector")
+            text = await self._extract_markdown(page, sel, target_index)
+            if text:
+                return text
         return ""
 
     # ------------------------------------------------------------------

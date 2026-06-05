@@ -155,6 +155,210 @@ class ChatAdapter(ABC):
         logger.info("[%s] Starting new conversation via navigation", self.provider)
         await page.goto(self.url, wait_until="domcontentloaded")
 
+    async def _extract_markdown(
+        self,
+        page: Page,
+        selector: str,
+        target_index: int = -1,
+    ) -> str:
+        """Extract response element and convert its HTML to Markdown.
+
+        Pierces shadow DOM and handles links, tables, lists, and code blocks.
+        """
+        js_code = """
+        ([selector, targetIndex]) => {
+            function deepQueryAll(root, s) {
+                const results = [];
+                root.querySelectorAll(s).forEach(el => results.push(el));
+                root.querySelectorAll('*').forEach(h => {
+                    if (h.shadowRoot) results.push(...deepQueryAll(h.shadowRoot, s));
+                });
+                return results;
+            }
+
+            const containers = deepQueryAll(document, selector);
+            if (!containers || containers.length === 0) return null;
+            
+            let container = null;
+            if (targetIndex >= 0 && targetIndex < containers.length) {
+                container = containers[targetIndex];
+            } else {
+                container = containers[containers.length - 1];
+            }
+            
+            if (!container) return null;
+            
+            function nodeToMarkdown(node, indentLevel = 0) {
+                if (!node) return "";
+                
+                if (node.nodeType === Node.TEXT_NODE) {
+                    const parent = node.parentNode;
+                    const parentTag = parent ? parent.parentNode ? parent.parentNode.tagName.toLowerCase() : "" : "";
+                    const selfTag = parent ? parent.tagName.toLowerCase() : "";
+                    if (selfTag === 'code' || selfTag === 'pre' || parentTag === 'pre') {
+                        return node.textContent;
+                    }
+                    return node.textContent.replace(/\\s+/g, ' ');
+                }
+                
+                if (node.nodeType !== Node.ELEMENT_NODE) {
+                    return "";
+                }
+                
+                const tag = node.tagName.toLowerCase();
+                const indent = "  ".repeat(indentLevel);
+                
+                function processChildren(innerNode, childIndent = indentLevel) {
+                    let text = "";
+                    for (let child of innerNode.childNodes) {
+                        text += nodeToMarkdown(child, childIndent);
+                    }
+                    if (innerNode.shadowRoot) {
+                        for (let child of innerNode.shadowRoot.childNodes) {
+                            text += nodeToMarkdown(child, childIndent);
+                        }
+                    }
+                    return text;
+                }
+                
+                switch (tag) {
+                    case 'p':
+                        return processChildren(node) + "\\n\\n";
+                        
+                    case 'strong':
+                    case 'b':
+                        return "**" + processChildren(node) + "**";
+                        
+                    case 'em':
+                    case 'i':
+                        return "*" + processChildren(node) + "*";
+                        
+                    case 'code':
+                        const isBlock = node.parentNode && node.parentNode.tagName.toLowerCase() === 'pre';
+                        if (isBlock) {
+                            return processChildren(node);
+                        }
+                        return "`" + processChildren(node) + "`";
+                        
+                    case 'pre':
+                        const codeNode = node.querySelector('code');
+                        const codeText = codeNode ? codeNode.textContent : node.textContent;
+                        let lang = "";
+                        if (codeNode) {
+                            for (let cls of codeNode.classList) {
+                                if (cls.startsWith('language-')) {
+                                    lang = cls.replace('language-', '');
+                                    break;
+                                }
+                            }
+                        }
+                        return "\\n```" + lang + "\\n" + codeText.trim() + "\\n```\\n\\n";
+                        
+                    case 'h1':
+                    case 'h2':
+                    case 'h3':
+                    case 'h4':
+                    case 'h5':
+                    case 'h6':
+                        const lvl = parseInt(tag[1]);
+                        return "\\n" + "#".repeat(lvl) + " " + processChildren(node).trim() + "\\n\\n";
+                        
+                    case 'a':
+                        let href = node.getAttribute('href');
+                        let text = processChildren(node).trim();
+                        if (href) {
+                            if (href.startsWith('/')) {
+                                href = window.location.origin + href;
+                            }
+                            return "[" + text + "](" + href + ")";
+                        }
+                        return text;
+                        
+                    case 'ul':
+                        let ulContent = "";
+                        for (let child of node.childNodes) {
+                            if (child.nodeType === Node.ELEMENT_NODE && child.tagName.toLowerCase() === 'li') {
+                                ulContent += indent + "- " + nodeToMarkdown(child, indentLevel + 1).trim() + "\\n";
+                            } else if (child.nodeType === Node.ELEMENT_NODE) {
+                                ulContent += nodeToMarkdown(child, indentLevel);
+                            }
+                        }
+                        return ulContent + (indentLevel === 0 ? "\\n" : "");
+                        
+                    case 'ol':
+                        let olContent = "";
+                        let index = 1;
+                        for (let child of node.childNodes) {
+                            if (child.nodeType === Node.ELEMENT_NODE && child.tagName.toLowerCase() === 'li') {
+                                olContent += indent + index + ". " + nodeToMarkdown(child, indentLevel + 1).trim() + "\\n";
+                                index++;
+                            } else if (child.nodeType === Node.ELEMENT_NODE) {
+                                olContent += nodeToMarkdown(child, indentLevel);
+                            }
+                        }
+                        return olContent + (indentLevel === 0 ? "\\n" : "");
+                        
+                    case 'li':
+                        return processChildren(node, indentLevel).trim();
+                        
+                    case 'blockquote':
+                        const quoteText = processChildren(node).trim();
+                        return "\\n" + quoteText.split('\\n').map(l => "> " + l).join('\\n') + "\\n\\n";
+                        
+                    case 'br':
+                        return "\\n";
+                        
+                    case 'img':
+                        const src = node.getAttribute('src');
+                        const alt = node.getAttribute('alt') || "image";
+                        if (src) {
+                            let fullSrc = src;
+                            if (src.startsWith('/')) {
+                                fullSrc = window.location.origin + src;
+                            }
+                            return "![" + alt + "](" + fullSrc + ")";
+                        }
+                        return "";
+                        
+                    case 'table':
+                        let tableContent = "\\n";
+                        const rows = Array.from(node.querySelectorAll('tr'));
+                        let hasHeader = false;
+                        
+                        for (let i = 0; i < rows.length; i++) {
+                            const row = rows[i];
+                            const cells = Array.from(row.querySelectorAll('th, td'));
+                            if (cells.length === 0) continue;
+                            
+                            const isHeader = cells.some(c => c.tagName.toLowerCase() === 'th') || i === 0;
+                            const cellTexts = cells.map(cell => {
+                                return nodeToMarkdown(cell).replace(/\\n/g, ' ').trim();
+                            });
+                            
+                            tableContent += "| " + cellTexts.join(" | ") + " |\\n";
+                            
+                            if (isHeader && !hasHeader) {
+                                tableContent += "| " + cells.map(() => "---").join(" | ") + " |\\n";
+                                hasHeader = true;
+                            }
+                        }
+                        return tableContent + "\\n";
+                        
+                    default:
+                        return processChildren(node);
+                }
+            }
+            
+            return nodeToMarkdown(container).trim();
+        }
+        """
+        try:
+            markdown = await page.evaluate(js_code, [selector, target_index])
+            return markdown or ""
+        except Exception as e:
+            logger.warning("[%s] _extract_markdown failed: %s", self.provider, e)
+            return ""
+
     # ------------------------------------------------------------------
     # Shared utilities
     # ------------------------------------------------------------------

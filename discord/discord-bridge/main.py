@@ -839,19 +839,19 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
 @tree.command(name="gemini", description="Query Gemini via browser automation")
 @discord.app_commands.describe(prompt="Prompt to send to Gemini")
 async def slash_gemini(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm(interaction, "gemini", prompt)
+    await slash_web_llm.callback(interaction, "gemini", prompt)
 
 
 @tree.command(name="chatgpt", description="Query ChatGPT via browser automation")
 @discord.app_commands.describe(prompt="Prompt to send to ChatGPT")
 async def slash_chatgpt(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm(interaction, "chatgpt", prompt)
+    await slash_web_llm.callback(interaction, "chatgpt", prompt)
 
 
 @tree.command(name="claude", description="Query Claude via browser automation")
 @discord.app_commands.describe(prompt="Prompt to send to Claude")
 async def slash_claude(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm(interaction, "claude", prompt)
+    await slash_web_llm.callback(interaction, "claude", prompt)
 
 
 @tree.command(name="web-llm-status", description="Show session health and rate limit status")
@@ -963,7 +963,7 @@ async def slash_web_llm_session(interaction: discord.Interaction, provider: str,
     ]
 )
 async def slash_login(interaction: discord.Interaction, provider: str):
-    await slash_web_llm_login(interaction, provider)
+    await slash_web_llm_login.callback(interaction, provider)
 
 
 @tree.command(name="verify", description="Verify browser session health for a provider")
@@ -976,7 +976,7 @@ async def slash_login(interaction: discord.Interaction, provider: str):
     ]
 )
 async def slash_verify(interaction: discord.Interaction, provider: str):
-    await slash_web_llm_session(interaction, provider, "verify")
+    await slash_web_llm_session.callback(interaction, provider, "verify")
 
 
 @tree.command(name="new-chat", description="Start a fresh conversation for a provider")
@@ -989,7 +989,7 @@ async def slash_verify(interaction: discord.Interaction, provider: str):
     ]
 )
 async def slash_new_chat(interaction: discord.Interaction, provider: str):
-    await slash_web_llm_session(interaction, provider, "new-chat")
+    await slash_web_llm_session.callback(interaction, provider, "new-chat")
 
 
 @tree.command(name="invalidate", description="Invalidate/clear browser session for a provider")
@@ -1002,12 +1002,12 @@ async def slash_new_chat(interaction: discord.Interaction, provider: str):
     ]
 )
 async def slash_invalidate(interaction: discord.Interaction, provider: str):
-    await slash_web_llm_session(interaction, provider, "invalidate")
+    await slash_web_llm_session.callback(interaction, provider, "invalidate")
 
 
 @tree.command(name="web-status", description="Show browser session health and rate limit status")
 async def slash_web_status_alias(interaction: discord.Interaction):
-    await slash_web_llm_status(interaction)
+    await slash_web_llm_status.callback(interaction)
 
 
 @tree.command(name="stop", description="Stop the bot")

@@ -263,18 +263,11 @@ class ChatGPTAdapter(ChatAdapter):
         page: Page,
         selectors: list[str],
     ) -> str | None:
-        """Return the ``innerText`` of the last assistant response element."""
+        """Return the markdown representation of the last assistant response element."""
         for selector in selectors:
-            try:
-                elements = page.locator(selector)
-                count = await elements.count()
-                if count > 0:
-                    last = elements.nth(count - 1)
-                    text: str = await last.inner_text(timeout=3_000)
-                    if text and text.strip():
-                        return text
-            except Exception:  # noqa: BLE001
-                continue
+            text = await self._extract_markdown(page, selector)
+            if text:
+                return text
         return None
 
     # ------------------------------------------------------------------
