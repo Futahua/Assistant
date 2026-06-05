@@ -8,6 +8,13 @@ from pathlib import Path
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.append(str(_SCRIPT_DIR.parent))  # Add discord directory
 
+import logging
+logging.basicConfig(
+    level=logging.DEBUG,
+    format='%(asctime)s [%(levelname)s] %(name)s - %(message)s',
+    stream=sys.stdout
+)
+
 from browser_automation.browser_manager import BrowserManager
 from browser_automation.config import BrowserConfig
 from browser_automation.stealth import STEALTH_ARGS
