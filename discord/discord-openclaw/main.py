@@ -267,6 +267,9 @@ class OpenClawClient(discord.Client):
                 self.tree.copy_global_to(guild=channel.guild)
                 synced = await self.tree.sync(guild=channel.guild)
                 log("INFO", f"Synced {len(synced)} guild slash command(s)")
+                # Also sync globally so they are available in DMs (takes up to 1 hr to propagate)
+                await self.tree.sync()
+                log("INFO", "Synced global slash command(s)")
                 await channel.send("🟢 OpenClaw is online")
             else:
                 synced = await self.tree.sync()

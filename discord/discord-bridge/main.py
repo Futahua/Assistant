@@ -1602,6 +1602,9 @@ async def on_ready():
                 tree.copy_global_to(guild=channel.guild)
                 synced = await tree.sync(guild=channel.guild)
                 log(f"Guild slash commands synced ({len(synced)})")
+                # Also sync globally so they are available in DMs (takes up to 1 hr to propagate)
+                await tree.sync()
+                log("Global slash commands synced (propagating...)")
                 await channel.send("🟢 RoketPunchaBluu is online")
             else:
                 await tree.sync()
