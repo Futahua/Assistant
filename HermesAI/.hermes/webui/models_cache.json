@@ -1,0 +1,1725 @@
+{
+  "_schema_version": 3,
+  "_source_fingerprint": {
+    "config_yaml": {
+      "path": "D:\\LapSlop brotherhood\\Programs\\HermesAI\\.hermes\\config.yaml",
+      "mtime_ns": 1780574824270995100,
+      "size": 11388
+    },
+    "auth_json": {
+      "path": "D:\\LapSlop brotherhood\\Programs\\HermesAI\\.hermes\\auth.json",
+      "semantic_sha256": "ad752f57d9af1dfd32617bb102e58ad965bbca2c5df2b18887f67a50432cffae"
+    },
+    "catalog": {
+      "provider_catalog_sha256": "d03674afdfeba48f054473cabd7cb08a752fe357c0b9fb6b677c955d6a218da2",
+      "codex_models_cache": {
+        "path": "C:\\Users\\admin\\.codex\\models_cache.json",
+        "mtime_ns": 1780286519403517600,
+        "size": 112080
+      }
+    }
+  },
+  "active_provider": "opencode-zen",
+  "default_model": "opencode/deepseek-v4-flash-free",
+  "configured_model_badges": {
+    "opencode/deepseek-v4-flash-free": {
+      "role": "primary",
+      "label": "Primary",
+      "provider": "opencode-zen"
+    },
+    "opencode-zen/opencode/deepseek-v4-flash-free": {
+      "role": "primary",
+      "label": "Primary",
+      "provider": "opencode-zen"
+    },
+    "@opencode-zen:opencode/deepseek-v4-flash-free": {
+      "role": "primary",
+      "label": "Primary",
+      "provider": "opencode-zen"
+    },
+    "deepseek-v4-flash-free": {
+      "role": "primary",
+      "label": "Primary",
+      "provider": "opencode-zen"
+    }
+  },
+  "groups": [
+    {
+      "provider": "OpenCode Zen",
+      "provider_id": "opencode-zen",
+      "models": [
+        {
+          "id": "claude-opus-4-8",
+          "label": "Claude Opus 4 8"
+        },
+        {
+          "id": "claude-opus-4-7",
+          "label": "Claude Opus 4 7"
+        },
+        {
+          "id": "claude-opus-4-6",
+          "label": "Claude Opus 4 6"
+        },
+        {
+          "id": "claude-opus-4-5",
+          "label": "Claude Opus 4 5"
+        },
+        {
+          "id": "claude-opus-4-1",
+          "label": "Claude Opus 4 1"
+        },
+        {
+          "id": "claude-sonnet-4-6",
+          "label": "Claude Sonnet 4 6"
+        },
+        {
+          "id": "claude-sonnet-4-5",
+          "label": "Claude Sonnet 4 5"
+        },
+        {
+          "id": "claude-sonnet-4",
+          "label": "Claude Sonnet 4"
+        },
+        {
+          "id": "claude-haiku-4-5",
+          "label": "Claude Haiku 4 5"
+        },
+        {
+          "id": "gemini-3.5-flash",
+          "label": "Gemini 3.5 Flash"
+        },
+        {
+          "id": "gemini-3.1-pro",
+          "label": "Gemini 3.1 PRO"
+        },
+        {
+          "id": "gemini-3-flash",
+          "label": "Gemini 3 Flash"
+        },
+        {
+          "id": "gpt-5.5",
+          "label": "GPT 5.5"
+        },
+        {
+          "id": "gpt-5.5-pro",
+          "label": "GPT 5.5 PRO"
+        },
+        {
+          "id": "gpt-5.4",
+          "label": "GPT 5.4"
+        },
+        {
+          "id": "gpt-5.4-pro",
+          "label": "GPT 5.4 PRO"
+        },
+        {
+          "id": "gpt-5.4-mini",
+          "label": "GPT 5.4 Mini"
+        },
+        {
+          "id": "gpt-5.4-nano",
+          "label": "GPT 5.4 Nano"
+        },
+        {
+          "id": "gpt-5.3-codex-spark",
+          "label": "GPT 5.3 Codex Spark"
+        },
+        {
+          "id": "gpt-5.3-codex",
+          "label": "GPT 5.3 Codex"
+        },
+        {
+          "id": "gpt-5.2",
+          "label": "GPT 5.2"
+        },
+        {
+          "id": "gpt-5.2-codex",
+          "label": "GPT 5.2 Codex"
+        },
+        {
+          "id": "gpt-5.1",
+          "label": "GPT 5.1"
+        },
+        {
+          "id": "gpt-5.1-codex-max",
+          "label": "GPT 5.1 Codex MAX"
+        },
+        {
+          "id": "gpt-5.1-codex",
+          "label": "GPT 5.1 Codex"
+        },
+        {
+          "id": "gpt-5.1-codex-mini",
+          "label": "GPT 5.1 Codex Mini"
+        },
+        {
+          "id": "gpt-5",
+          "label": "GPT 5"
+        },
+        {
+          "id": "gpt-5-codex",
+          "label": "GPT 5 Codex"
+        },
+        {
+          "id": "gpt-5-nano",
+          "label": "GPT 5 Nano"
+        },
+        {
+          "id": "grok-build-0.1",
+          "label": "Grok Build 0.1"
+        },
+        {
+          "id": "deepseek-v4-flash",
+          "label": "Deepseek V4 Flash"
+        },
+        {
+          "id": "glm-5.1",
+          "label": "GLM 5.1"
+        },
+        {
+          "id": "glm-5",
+          "label": "GLM 5"
+        },
+        {
+          "id": "minimax-m2.7",
+          "label": "Minimax M2.7"
+        },
+        {
+          "id": "minimax-m2.5",
+          "label": "Minimax M2.5"
+        },
+        {
+          "id": "kimi-k2.6",
+          "label": "Kimi K2.6"
+        },
+        {
+          "id": "kimi-k2.5",
+          "label": "Kimi K2.5"
+        },
+        {
+          "id": "qwen3.6-plus",
+          "label": "Qwen3.6 Plus"
+        },
+        {
+          "id": "qwen3.5-plus",
+          "label": "Qwen3.5 Plus"
+        },
+        {
+          "id": "big-pickle",
+          "label": "BIG Pickle"
+        },
+        {
+          "id": "deepseek-v4-flash-free",
+          "label": "Deepseek V4 Flash Free"
+        },
+        {
+          "id": "mimo-v2.5-free",
+          "label": "Mimo V2.5 Free"
+        },
+        {
+          "id": "qwen3.6-plus-free",
+          "label": "Qwen3.6 Plus Free"
+        },
+        {
+          "id": "minimax-m3-free",
+          "label": "Minimax M3 Free"
+        },
+        {
+          "id": "nemotron-3-super-free",
+          "label": "Nemotron 3 Super Free"
+        }
+      ]
+    },
+    {
+      "provider": "Gemini",
+      "provider_id": "gemini",
+      "models": [
+        {
+          "id": "@gemini:gemini-3.1-flash-lite-preview",
+          "label": "Gemini 3.1 Flash Lite Preview"
+        },
+        {
+          "id": "@gemini:gemini-flash-lite-latest",
+          "label": "Gemini Flash Lite Latest"
+        },
+        {
+          "id": "@gemini:gemini-3-flash-preview",
+          "label": "Gemini 3 Flash Preview"
+        },
+        {
+          "id": "@gemini:gemini-flash-latest",
+          "label": "Gemini Flash Latest"
+        },
+        {
+          "id": "@gemini:gemini-2.5-pro",
+          "label": "Gemini 2.5 PRO"
+        },
+        {
+          "id": "@gemini:gemini-3.1-pro-preview",
+          "label": "Gemini 3.1 PRO Preview"
+        },
+        {
+          "id": "@gemini:gemini-3.1-flash-lite",
+          "label": "Gemini 3.1 Flash Lite"
+        },
+        {
+          "id": "@gemini:gemini-2.5-flash-lite",
+          "label": "Gemini 2.5 Flash Lite"
+        },
+        {
+          "id": "@gemini:gemini-2.5-flash",
+          "label": "Gemini 2.5 Flash"
+        },
+        {
+          "id": "@gemini:gemini-3.5-flash",
+          "label": "Gemini 3.5 Flash"
+        },
+        {
+          "id": "@gemini:gemini-3-pro-preview",
+          "label": "Gemini 3 PRO Preview"
+        }
+      ]
+    },
+    {
+      "provider": "Nous Portal (15 of 266)",
+      "provider_id": "nous",
+      "models": [
+        {
+          "id": "@nous:anthropic/claude-opus-4.6",
+          "label": "Claude Opus 4.6 (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-sonnet-4.6",
+          "label": "Claude Sonnet 4.6 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.4-mini",
+          "label": "GPT 5.4 Mini (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-3.1-pro-preview",
+          "label": "Gemini 3.1 PRO Preview (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-opus-4",
+          "label": "Claude Opus 4 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5-pro",
+          "label": "GPT 5 PRO (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-2.5-pro",
+          "label": "Gemini 2.5 PRO (via Nous)"
+        },
+        {
+          "id": "@nous:moonshotai/kimi-k2",
+          "label": "Kimi K2 (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-4-32b",
+          "label": "GLM 4 32B (via Nous)"
+        },
+        {
+          "id": "@nous:minimax/minimax-m1",
+          "label": "MiniMax M1 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen-2.5-72b-instruct",
+          "label": "Qwen 2.5 72B Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:x-ai/grok-4.20",
+          "label": "Grok 4.20 (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-v4-pro",
+          "label": "Deepseek V4 PRO (via Nous)"
+        },
+        {
+          "id": "@nous:stepfun/step-3.5-flash",
+          "label": "Step 3.5 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:xiaomi/mimo-v2.5-pro",
+          "label": "Mimo V2.5 PRO (via Nous)"
+        }
+      ],
+      "extra_models": [
+        {
+          "id": "@nous:anthropic/claude-opus-4.1",
+          "label": "Claude Opus 4.1 (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-opus-4.5",
+          "label": "Claude Opus 4.5 (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-opus-4.6-fast",
+          "label": "Claude Opus 4.6 Fast (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-opus-4.7",
+          "label": "Claude Opus 4.7 (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-opus-4.7-fast",
+          "label": "Claude Opus 4.7 Fast (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-opus-4.8",
+          "label": "Claude Opus 4.8 (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-opus-4.8-fast",
+          "label": "Claude Opus 4.8 Fast (via Nous)"
+        },
+        {
+          "id": "@nous:~anthropic/claude-opus-latest",
+          "label": "Claude Opus Latest (via Nous)"
+        },
+        {
+          "id": "@nous:amazon/nova-pro-v1",
+          "label": "Nova PRO V1 (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-2.5-pro-preview",
+          "label": "Gemini 2.5 PRO Preview (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-2.5-pro-preview-05-06",
+          "label": "Gemini 2.5 PRO Preview 05 06 (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-3.1-pro-preview-customtools",
+          "label": "Gemini 3.1 PRO Preview Customtools (via Nous)"
+        },
+        {
+          "id": "@nous:kwaipilot/kat-coder-pro-v2",
+          "label": "KAT Coder PRO V2 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.2-pro",
+          "label": "GPT 5.2 PRO (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.4-pro",
+          "label": "GPT 5.4 PRO (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.5-pro",
+          "label": "GPT 5.5 PRO (via Nous)"
+        },
+        {
+          "id": "@nous:openai/o3-pro",
+          "label": "O3 PRO (via Nous)"
+        },
+        {
+          "id": "@nous:upstage/solar-pro-3",
+          "label": "Solar PRO 3 (via Nous)"
+        },
+        {
+          "id": "@nous:~google/gemini-pro-latest",
+          "label": "Gemini PRO Latest (via Nous)"
+        },
+        {
+          "id": "@nous:ai21/jamba-large-1.7",
+          "label": "Jamba Large 1.7 (via Nous)"
+        },
+        {
+          "id": "@nous:amazon/nova-2-lite-v1",
+          "label": "Nova 2 Lite V1 (via Nous)"
+        },
+        {
+          "id": "@nous:amazon/nova-lite-v1",
+          "label": "Nova Lite V1 (via Nous)"
+        },
+        {
+          "id": "@nous:amazon/nova-micro-v1",
+          "label": "Nova Micro V1 (via Nous)"
+        },
+        {
+          "id": "@nous:amazon/nova-premier-v1",
+          "label": "Nova Premier V1 (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-3-haiku",
+          "label": "Claude 3 Haiku (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-3.5-haiku",
+          "label": "Claude 3.5 Haiku (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-haiku-4.5",
+          "label": "Claude Haiku 4.5 (via Nous)"
+        },
+        {
+          "id": "@nous:arcee-ai/trinity-large-thinking",
+          "label": "Trinity Large Thinking (via Nous)"
+        },
+        {
+          "id": "@nous:arcee-ai/trinity-mini",
+          "label": "Trinity Mini (via Nous)"
+        },
+        {
+          "id": "@nous:arcee-ai/virtuoso-large",
+          "label": "Virtuoso Large (via Nous)"
+        },
+        {
+          "id": "@nous:baai/bge-base-en-v1.5",
+          "label": "BGE Base EN V1.5 (via Nous)"
+        },
+        {
+          "id": "@nous:baai/bge-large-en-v1.5",
+          "label": "BGE Large EN V1.5 (via Nous)"
+        },
+        {
+          "id": "@nous:baai/bge-m3",
+          "label": "BGE M3 (via Nous)"
+        },
+        {
+          "id": "@nous:baidu/ernie-4.5-vl-28b-a3b",
+          "label": "Ernie 4.5 VL 28B A3b (via Nous)"
+        },
+        {
+          "id": "@nous:bytedance-seed/seed-1.6",
+          "label": "Seed 1.6 (via Nous)"
+        },
+        {
+          "id": "@nous:bytedance-seed/seed-1.6-flash",
+          "label": "Seed 1.6 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:bytedance-seed/seed-2.0-lite",
+          "label": "Seed 2.0 Lite (via Nous)"
+        },
+        {
+          "id": "@nous:bytedance-seed/seed-2.0-mini",
+          "label": "Seed 2.0 Mini (via Nous)"
+        },
+        {
+          "id": "@nous:cohere/command-r-08-2024",
+          "label": "Command R 08 2024 (via Nous)"
+        },
+        {
+          "id": "@nous:cohere/command-r-plus-08-2024",
+          "label": "Command R Plus 08 2024 (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-chat",
+          "label": "Deepseek Chat (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-chat-v3-0324",
+          "label": "Deepseek Chat V3 0324 (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-chat-v3.1",
+          "label": "Deepseek Chat V3.1 (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-r1",
+          "label": "Deepseek R1 (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-r1-0528",
+          "label": "Deepseek R1 0528 (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-v3.1-terminus",
+          "label": "Deepseek V3.1 Terminus (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-v3.2",
+          "label": "Deepseek V3.2 (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-v3.2-exp",
+          "label": "Deepseek V3.2 EXP (via Nous)"
+        },
+        {
+          "id": "@nous:deepseek/deepseek-v4-flash",
+          "label": "Deepseek V4 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:essentialai/rnj-1-instruct",
+          "label": "RNJ 1 Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-2.5-flash",
+          "label": "Gemini 2.5 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-2.5-flash-lite",
+          "label": "Gemini 2.5 Flash Lite (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-2.5-flash-lite-preview-09-2025",
+          "label": "Gemini 2.5 Flash Lite Preview 09 2025 (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-3-flash-preview",
+          "label": "Gemini 3 Flash Preview (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-3.1-flash-lite",
+          "label": "Gemini 3.1 Flash Lite (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-3.1-flash-lite-preview",
+          "label": "Gemini 3.1 Flash Lite Preview (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-3.5-flash",
+          "label": "Gemini 3.5 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-embedding-001",
+          "label": "Gemini Embedding 001 (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-embedding-2",
+          "label": "Gemini Embedding 2 (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemini-embedding-2-preview",
+          "label": "Gemini Embedding 2 Preview (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemma-3-12b-it",
+          "label": "Gemma 3 12B IT (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemma-3-27b-it",
+          "label": "Gemma 3 27B IT (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemma-4-26b-a4b-it",
+          "label": "Gemma 4 26B A4b IT (via Nous)"
+        },
+        {
+          "id": "@nous:google/gemma-4-31b-it",
+          "label": "Gemma 4 31B IT (via Nous)"
+        },
+        {
+          "id": "@nous:ibm-granite/granite-4.1-8b",
+          "label": "Granite 4.1 8B (via Nous)"
+        },
+        {
+          "id": "@nous:inception/mercury-2",
+          "label": "Mercury 2 (via Nous)"
+        },
+        {
+          "id": "@nous:inclusionai/ling-2.6-1t",
+          "label": "Ling 2.6 1T (via Nous)"
+        },
+        {
+          "id": "@nous:inclusionai/ling-2.6-flash",
+          "label": "Ling 2.6 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:inclusionai/ring-2.6-1t",
+          "label": "Ring 2.6 1T (via Nous)"
+        },
+        {
+          "id": "@nous:intfloat/e5-base-v2",
+          "label": "E5 Base V2 (via Nous)"
+        },
+        {
+          "id": "@nous:intfloat/e5-large-v2",
+          "label": "E5 Large V2 (via Nous)"
+        },
+        {
+          "id": "@nous:intfloat/multilingual-e5-large",
+          "label": "Multilingual E5 Large (via Nous)"
+        },
+        {
+          "id": "@nous:meta-llama/llama-3.1-70b-instruct",
+          "label": "Llama 3.1 70B Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:meta-llama/llama-3.1-8b-instruct",
+          "label": "Llama 3.1 8B Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:meta-llama/llama-3.3-70b-instruct",
+          "label": "Llama 3.3 70B Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:meta-llama/llama-4-maverick",
+          "label": "Llama 4 Maverick (via Nous)"
+        },
+        {
+          "id": "@nous:meta-llama/llama-4-scout",
+          "label": "Llama 4 Scout (via Nous)"
+        },
+        {
+          "id": "@nous:minimax/minimax-m2",
+          "label": "MiniMax M2 (via Nous)"
+        },
+        {
+          "id": "@nous:minimax/minimax-m2.1",
+          "label": "MiniMax M2.1 (via Nous)"
+        },
+        {
+          "id": "@nous:minimax/minimax-m2.5",
+          "label": "MiniMax M2.5 (via Nous)"
+        },
+        {
+          "id": "@nous:minimax/minimax-m2.7",
+          "label": "MiniMax M2.7 (via Nous)"
+        },
+        {
+          "id": "@nous:minimax/minimax-m3",
+          "label": "MiniMax M3 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/codestral-2508",
+          "label": "Codestral 2508 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/codestral-embed-2505",
+          "label": "Codestral Embed 2505 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/devstral-2512",
+          "label": "Devstral 2512 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/ministral-14b-2512",
+          "label": "Ministral 14B 2512 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/ministral-3b-2512",
+          "label": "Ministral 3B 2512 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/ministral-8b-2512",
+          "label": "Ministral 8B 2512 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-embed-2312",
+          "label": "Mistral Embed 2312 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-large",
+          "label": "Mistral Large (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-large-2407",
+          "label": "Mistral Large 2407 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-large-2512",
+          "label": "Mistral Large 2512 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-medium-3",
+          "label": "Mistral Medium 3 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-medium-3-5",
+          "label": "Mistral Medium 3 5 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-medium-3.1",
+          "label": "Mistral Medium 3.1 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-nemo",
+          "label": "Mistral Nemo (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-saba",
+          "label": "Mistral Saba (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-small-2603",
+          "label": "Mistral Small 2603 (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mistral-small-3.2-24b-instruct",
+          "label": "Mistral Small 3.2 24B Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/mixtral-8x22b-instruct",
+          "label": "Mixtral 8X22B Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:mistralai/voxtral-small-24b-2507",
+          "label": "Voxtral Small 24B 2507 (via Nous)"
+        },
+        {
+          "id": "@nous:moonshotai/kimi-k2-0905",
+          "label": "Kimi K2 0905 (via Nous)"
+        },
+        {
+          "id": "@nous:moonshotai/kimi-k2-thinking",
+          "label": "Kimi K2 Thinking (via Nous)"
+        },
+        {
+          "id": "@nous:moonshotai/kimi-k2.5",
+          "label": "Kimi K2.5 (via Nous)"
+        },
+        {
+          "id": "@nous:moonshotai/kimi-k2.6",
+          "label": "Kimi K2.6 (via Nous)"
+        },
+        {
+          "id": "@nous:nex-agi/deepseek-v3.1-nex-n1",
+          "label": "Deepseek V3.1 NEX N1 (via Nous)"
+        },
+        {
+          "id": "@nous:nvidia/llama-3.3-nemotron-super-49b-v1.5",
+          "label": "Llama 3.3 Nemotron Super 49B V1.5 (via Nous)"
+        },
+        {
+          "id": "@nous:nvidia/nemotron-3-nano-30b-a3b",
+          "label": "Nemotron 3 Nano 30B A3b (via Nous)"
+        },
+        {
+          "id": "@nous:nvidia/nemotron-3-super-120b-a12b",
+          "label": "Nemotron 3 Super 120B A12b (via Nous)"
+        },
+        {
+          "id": "@nous:nvidia/nemotron-3-ultra:free",
+          "label": "Nemotron 3 Ultra (Free) (via Nous)"
+        },
+        {
+          "id": "@nous:nvidia/nemotron-nano-9b-v2",
+          "label": "Nemotron Nano 9B V2 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-3.5-turbo",
+          "label": "GPT 3.5 Turbo (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-3.5-turbo-0613",
+          "label": "GPT 3.5 Turbo 0613 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-3.5-turbo-16k",
+          "label": "GPT 3.5 Turbo 16K (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4",
+          "label": "GPT 4 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4-1106-preview",
+          "label": "GPT 4 1106 Preview (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4-turbo",
+          "label": "GPT 4 Turbo (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4-turbo-preview",
+          "label": "GPT 4 Turbo Preview (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4.1",
+          "label": "GPT 4.1 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4.1-mini",
+          "label": "GPT 4.1 Mini (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4.1-nano",
+          "label": "GPT 4.1 Nano (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4o",
+          "label": "GPT 4O (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4o-2024-05-13",
+          "label": "GPT 4O 2024 05 13 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4o-2024-08-06",
+          "label": "GPT 4O 2024 08 06 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4o-2024-11-20",
+          "label": "GPT 4O 2024 11 20 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4o-mini",
+          "label": "GPT 4O Mini (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-4o-mini-2024-07-18",
+          "label": "GPT 4O Mini 2024 07 18 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5",
+          "label": "GPT 5 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5-codex",
+          "label": "GPT 5 Codex (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5-mini",
+          "label": "GPT 5 Mini (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5-nano",
+          "label": "GPT 5 Nano (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.1",
+          "label": "GPT 5.1 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.1-chat",
+          "label": "GPT 5.1 Chat (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.1-codex",
+          "label": "GPT 5.1 Codex (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.1-codex-max",
+          "label": "GPT 5.1 Codex MAX (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.1-codex-mini",
+          "label": "GPT 5.1 Codex Mini (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.2",
+          "label": "GPT 5.2 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.2-chat",
+          "label": "GPT 5.2 Chat (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.2-codex",
+          "label": "GPT 5.2 Codex (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.3-chat",
+          "label": "GPT 5.3 Chat (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.3-codex",
+          "label": "GPT 5.3 Codex (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.4",
+          "label": "GPT 5.4 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.4-nano",
+          "label": "GPT 5.4 Nano (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-5.5",
+          "label": "GPT 5.5 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-audio",
+          "label": "GPT Audio (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-audio-mini",
+          "label": "GPT Audio Mini (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-chat-latest",
+          "label": "GPT Chat Latest (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-oss-120b",
+          "label": "GPT OSS 120B (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-oss-20b",
+          "label": "GPT OSS 20B (via Nous)"
+        },
+        {
+          "id": "@nous:openai/gpt-oss-safeguard-20b",
+          "label": "GPT OSS Safeguard 20B (via Nous)"
+        },
+        {
+          "id": "@nous:openai/o1",
+          "label": "O1 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/o3",
+          "label": "O3 (via Nous)"
+        },
+        {
+          "id": "@nous:openai/o3-deep-research",
+          "label": "O3 Deep Research (via Nous)"
+        },
+        {
+          "id": "@nous:openai/o3-mini",
+          "label": "O3 Mini (via Nous)"
+        },
+        {
+          "id": "@nous:openai/o3-mini-high",
+          "label": "O3 Mini High (via Nous)"
+        },
+        {
+          "id": "@nous:openai/o4-mini",
+          "label": "O4 Mini (via Nous)"
+        },
+        {
+          "id": "@nous:openai/o4-mini-deep-research",
+          "label": "O4 Mini Deep Research (via Nous)"
+        },
+        {
+          "id": "@nous:openai/o4-mini-high",
+          "label": "O4 Mini High (via Nous)"
+        },
+        {
+          "id": "@nous:openai/text-embedding-3-large",
+          "label": "Text Embedding 3 Large (via Nous)"
+        },
+        {
+          "id": "@nous:openai/text-embedding-3-small",
+          "label": "Text Embedding 3 Small (via Nous)"
+        },
+        {
+          "id": "@nous:openai/text-embedding-ada-002",
+          "label": "Text Embedding ADA 002 (via Nous)"
+        },
+        {
+          "id": "@nous:openrouter/owl-alpha",
+          "label": "OWL Alpha (via Nous)"
+        },
+        {
+          "id": "@nous:perplexity/pplx-embed-v1-0.6b",
+          "label": "Pplx Embed V1 0.6B (via Nous)"
+        },
+        {
+          "id": "@nous:perplexity/pplx-embed-v1-4b",
+          "label": "Pplx Embed V1 4B (via Nous)"
+        },
+        {
+          "id": "@nous:prime-intellect/intellect-3",
+          "label": "Intellect 3 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen-plus",
+          "label": "Qwen Plus (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen-plus-2025-07-28",
+          "label": "Qwen Plus 2025 07 28 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen-plus-2025-07-28:thinking",
+          "label": "Qwen Plus 2025 07 28 (Thinking) (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-14b",
+          "label": "Qwen3 14B (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-235b-a22b",
+          "label": "Qwen3 235B A22b (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-235b-a22b-2507",
+          "label": "Qwen3 235B A22b 2507 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-235b-a22b-thinking-2507",
+          "label": "Qwen3 235B A22b Thinking 2507 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-30b-a3b",
+          "label": "Qwen3 30B A3b (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-30b-a3b-instruct-2507",
+          "label": "Qwen3 30B A3b Instruct 2507 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-30b-a3b-thinking-2507",
+          "label": "Qwen3 30B A3b Thinking 2507 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-32b",
+          "label": "Qwen3 32B (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-8b",
+          "label": "Qwen3 8B (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-coder",
+          "label": "Qwen3 Coder (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-coder-30b-a3b-instruct",
+          "label": "Qwen3 Coder 30B A3b Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-coder-flash",
+          "label": "Qwen3 Coder Flash (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-coder-next",
+          "label": "Qwen3 Coder Next (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-coder-plus",
+          "label": "Qwen3 Coder Plus (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-embedding-4b",
+          "label": "Qwen3 Embedding 4B (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-embedding-8b",
+          "label": "Qwen3 Embedding 8B (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-max",
+          "label": "Qwen3 MAX (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-max-thinking",
+          "label": "Qwen3 MAX Thinking (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-next-80b-a3b-instruct",
+          "label": "Qwen3 Next 80B A3b Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-next-80b-a3b-thinking",
+          "label": "Qwen3 Next 80B A3b Thinking (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-vl-235b-a22b-instruct",
+          "label": "Qwen3 VL 235B A22b Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-vl-235b-a22b-thinking",
+          "label": "Qwen3 VL 235B A22b Thinking (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-vl-30b-a3b-instruct",
+          "label": "Qwen3 VL 30B A3b Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-vl-30b-a3b-thinking",
+          "label": "Qwen3 VL 30B A3b Thinking (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-vl-32b-instruct",
+          "label": "Qwen3 VL 32B Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-vl-8b-instruct",
+          "label": "Qwen3 VL 8B Instruct (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3-vl-8b-thinking",
+          "label": "Qwen3 VL 8B Thinking (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.5-122b-a10b",
+          "label": "Qwen3.5 122B A10b (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.5-27b",
+          "label": "Qwen3.5 27B (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.5-35b-a3b",
+          "label": "Qwen3.5 35B A3b (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.5-397b-a17b",
+          "label": "Qwen3.5 397B A17b (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.5-9b",
+          "label": "Qwen3.5 9B (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.5-flash-02-23",
+          "label": "Qwen3.5 Flash 02 23 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.5-plus-02-15",
+          "label": "Qwen3.5 Plus 02 15 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.5-plus-20260420",
+          "label": "Qwen3.5 Plus 20260420 (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.6-27b",
+          "label": "Qwen3.6 27B (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.6-35b-a3b",
+          "label": "Qwen3.6 35B A3b (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.6-flash",
+          "label": "Qwen3.6 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.6-max-preview",
+          "label": "Qwen3.6 MAX Preview (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.6-plus",
+          "label": "Qwen3.6 Plus (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.7-max",
+          "label": "Qwen3.7 MAX (via Nous)"
+        },
+        {
+          "id": "@nous:qwen/qwen3.7-plus",
+          "label": "Qwen3.7 Plus (via Nous)"
+        },
+        {
+          "id": "@nous:qwen3.7-plus",
+          "label": "Qwen3.7 Plus (via Nous)"
+        },
+        {
+          "id": "@nous:rekaai/reka-edge",
+          "label": "Reka Edge (via Nous)"
+        },
+        {
+          "id": "@nous:relace/relace-search",
+          "label": "Relace Search (via Nous)"
+        },
+        {
+          "id": "@nous:sao10k/l3-euryale-70b",
+          "label": "L3 Euryale 70B (via Nous)"
+        },
+        {
+          "id": "@nous:sao10k/l3.1-euryale-70b",
+          "label": "L3.1 Euryale 70B (via Nous)"
+        },
+        {
+          "id": "@nous:sentence-transformers/all-minilm-l12-v2",
+          "label": "ALL Minilm L12 V2 (via Nous)"
+        },
+        {
+          "id": "@nous:sentence-transformers/all-minilm-l6-v2",
+          "label": "ALL Minilm L6 V2 (via Nous)"
+        },
+        {
+          "id": "@nous:sentence-transformers/all-mpnet-base-v2",
+          "label": "ALL Mpnet Base V2 (via Nous)"
+        },
+        {
+          "id": "@nous:sentence-transformers/multi-qa-mpnet-base-dot-v1",
+          "label": "Multi QA Mpnet Base DOT V1 (via Nous)"
+        },
+        {
+          "id": "@nous:sentence-transformers/paraphrase-minilm-l6-v2",
+          "label": "Paraphrase Minilm L6 V2 (via Nous)"
+        },
+        {
+          "id": "@nous:stepfun/step-3.7-flash",
+          "label": "Step 3.7 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:stepfun/step-3.7-flash:free",
+          "label": "Step 3.7 Flash (Free) (via Nous)"
+        },
+        {
+          "id": "@nous:tencent/hy3-preview",
+          "label": "Hy3 Preview (via Nous)"
+        },
+        {
+          "id": "@nous:thedrummer/rocinante-12b",
+          "label": "Rocinante 12B (via Nous)"
+        },
+        {
+          "id": "@nous:thedrummer/unslopnemo-12b",
+          "label": "Unslopnemo 12B (via Nous)"
+        },
+        {
+          "id": "@nous:thenlper/gte-base",
+          "label": "GTE Base (via Nous)"
+        },
+        {
+          "id": "@nous:thenlper/gte-large",
+          "label": "GTE Large (via Nous)"
+        },
+        {
+          "id": "@nous:x-ai/grok-4.3",
+          "label": "Grok 4.3 (via Nous)"
+        },
+        {
+          "id": "@nous:x-ai/grok-build-0.1",
+          "label": "Grok Build 0.1 (via Nous)"
+        },
+        {
+          "id": "@nous:xiaomi/mimo-v2-flash",
+          "label": "Mimo V2 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:xiaomi/mimo-v2.5",
+          "label": "Mimo V2.5 (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-4.5",
+          "label": "GLM 4.5 (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-4.5-air",
+          "label": "GLM 4.5 AIR (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-4.5v",
+          "label": "GLM 4.5V (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-4.6",
+          "label": "GLM 4.6 (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-4.6v",
+          "label": "GLM 4.6V (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-4.7",
+          "label": "GLM 4.7 (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-4.7-flash",
+          "label": "GLM 4.7 Flash (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-5",
+          "label": "GLM 5 (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-5-turbo",
+          "label": "GLM 5 Turbo (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-5.1",
+          "label": "GLM 5.1 (via Nous)"
+        },
+        {
+          "id": "@nous:z-ai/glm-5v-turbo",
+          "label": "GLM 5V Turbo (via Nous)"
+        },
+        {
+          "id": "@nous:zai/GLM-5.1:US",
+          "label": "GLM 5.1 (US) (via Nous)"
+        },
+        {
+          "id": "@nous:~anthropic/claude-haiku-latest",
+          "label": "Claude Haiku Latest (via Nous)"
+        },
+        {
+          "id": "@nous:~google/gemini-flash-latest",
+          "label": "Gemini Flash Latest (via Nous)"
+        },
+        {
+          "id": "@nous:~moonshotai/kimi-latest",
+          "label": "Kimi Latest (via Nous)"
+        },
+        {
+          "id": "@nous:~openai/gpt-latest",
+          "label": "GPT Latest (via Nous)"
+        },
+        {
+          "id": "@nous:~openai/gpt-mini-latest",
+          "label": "GPT Mini Latest (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-sonnet-4",
+          "label": "Claude Sonnet 4 (via Nous)"
+        },
+        {
+          "id": "@nous:anthropic/claude-sonnet-4.5",
+          "label": "Claude Sonnet 4.5 (via Nous)"
+        },
+        {
+          "id": "@nous:~anthropic/claude-sonnet-latest",
+          "label": "Claude Sonnet Latest (via Nous)"
+        }
+      ]
+    },
+    {
+      "provider": "OpenRouter",
+      "provider_id": "openrouter",
+      "models": [
+        {
+          "id": "anthropic/claude-opus-4.8",
+          "label": "anthropic/claude-opus-4.8"
+        },
+        {
+          "id": "anthropic/claude-opus-4.8-fast",
+          "label": "anthropic/claude-opus-4.8-fast"
+        },
+        {
+          "id": "anthropic/claude-sonnet-4.6",
+          "label": "anthropic/claude-sonnet-4.6"
+        },
+        {
+          "id": "anthropic/claude-haiku-4.5",
+          "label": "anthropic/claude-haiku-4.5"
+        },
+        {
+          "id": "openai/gpt-5.5",
+          "label": "openai/gpt-5.5"
+        },
+        {
+          "id": "openai/gpt-5.5-pro",
+          "label": "openai/gpt-5.5-pro"
+        },
+        {
+          "id": "openai/gpt-5.4-mini",
+          "label": "openai/gpt-5.4-mini"
+        },
+        {
+          "id": "google/gemini-3.1-pro-preview",
+          "label": "google/gemini-3.1-pro-preview"
+        },
+        {
+          "id": "google/gemini-3.5-flash",
+          "label": "google/gemini-3.5-flash"
+        },
+        {
+          "id": "x-ai/grok-4.3",
+          "label": "x-ai/grok-4.3"
+        },
+        {
+          "id": "deepseek/deepseek-v4-pro",
+          "label": "deepseek/deepseek-v4-pro"
+        },
+        {
+          "id": "deepseek/deepseek-v4-flash",
+          "label": "deepseek/deepseek-v4-flash"
+        },
+        {
+          "id": "qwen/qwen3.7-max",
+          "label": "qwen/qwen3.7-max"
+        },
+        {
+          "id": "qwen/qwen3.6-35b-a3b",
+          "label": "qwen/qwen3.6-35b-a3b"
+        },
+        {
+          "id": "moonshotai/kimi-k2.6",
+          "label": "moonshotai/kimi-k2.6"
+        },
+        {
+          "id": "minimax/minimax-m3",
+          "label": "minimax/minimax-m3"
+        },
+        {
+          "id": "z-ai/glm-5.1",
+          "label": "z-ai/glm-5.1"
+        },
+        {
+          "id": "xiaomi/mimo-v2.5-pro",
+          "label": "xiaomi/mimo-v2.5-pro"
+        },
+        {
+          "id": "tencent/hy3-preview",
+          "label": "tencent/hy3-preview"
+        },
+        {
+          "id": "stepfun/step-3.7-flash",
+          "label": "stepfun/step-3.7-flash"
+        },
+        {
+          "id": "nvidia/nemotron-3-super-120b-a12b",
+          "label": "nvidia/nemotron-3-super-120b-a12b"
+        },
+        {
+          "id": "openrouter/owl-alpha",
+          "label": "openrouter/owl-alpha"
+        },
+        {
+          "id": "nvidia/nemotron-3-super-120b-a12b:free",
+          "label": "nvidia/nemotron-3-super-120b-a12b:free"
+        },
+        {
+          "id": "nvidia/nemotron-3.5-content-safety:free",
+          "label": "NVIDIA: Nemotron 3.5 Content Safety (free)"
+        },
+        {
+          "id": "nvidia/nemotron-3-ultra-550b-a55b:free",
+          "label": "NVIDIA: Nemotron 3 Ultra (free)"
+        },
+        {
+          "id": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+          "label": "NVIDIA: Nemotron 3 Nano Omni (free)"
+        },
+        {
+          "id": "poolside/laguna-xs.2:free",
+          "label": "Poolside: Laguna XS.2 (free)"
+        },
+        {
+          "id": "poolside/laguna-m.1:free",
+          "label": "Poolside: Laguna M.1 (free)"
+        },
+        {
+          "id": "moonshotai/kimi-k2.6:free",
+          "label": "MoonshotAI: Kimi K2.6 (free)"
+        },
+        {
+          "id": "google/gemma-4-26b-a4b-it:free",
+          "label": "Google: Gemma 4 26B A4B  (free)"
+        },
+        {
+          "id": "google/gemma-4-31b-it:free",
+          "label": "Google: Gemma 4 31B (free)"
+        },
+        {
+          "id": "google/lyria-3-pro-preview",
+          "label": "Google: Lyria 3 Pro Preview (free)"
+        },
+        {
+          "id": "google/lyria-3-clip-preview",
+          "label": "Google: Lyria 3 Clip Preview (free)"
+        },
+        {
+          "id": "openrouter/free",
+          "label": "Free Models Router (free)"
+        },
+        {
+          "id": "liquid/lfm-2.5-1.2b-thinking:free",
+          "label": "LiquidAI: LFM2.5-1.2B-Thinking (free)"
+        },
+        {
+          "id": "liquid/lfm-2.5-1.2b-instruct:free",
+          "label": "LiquidAI: LFM2.5-1.2B-Instruct (free)"
+        },
+        {
+          "id": "nvidia/nemotron-3-nano-30b-a3b:free",
+          "label": "NVIDIA: Nemotron 3 Nano 30B A3B (free)"
+        },
+        {
+          "id": "nvidia/nemotron-nano-12b-v2-vl:free",
+          "label": "NVIDIA: Nemotron Nano 12B 2 VL (free)"
+        },
+        {
+          "id": "qwen/qwen3-next-80b-a3b-instruct:free",
+          "label": "Qwen: Qwen3 Next 80B A3B Instruct (free)"
+        },
+        {
+          "id": "nvidia/nemotron-nano-9b-v2:free",
+          "label": "NVIDIA: Nemotron Nano 9B V2 (free)"
+        },
+        {
+          "id": "openai/gpt-oss-120b:free",
+          "label": "OpenAI: gpt-oss-120b (free)"
+        },
+        {
+          "id": "openai/gpt-oss-20b:free",
+          "label": "OpenAI: gpt-oss-20b (free)"
+        },
+        {
+          "id": "z-ai/glm-4.5-air:free",
+          "label": "Z.ai: GLM 4.5 Air (free)"
+        },
+        {
+          "id": "qwen/qwen3-coder:free",
+          "label": "Qwen: Qwen3 Coder 480B A35B (free)"
+        },
+        {
+          "id": "cognitivecomputations/dolphin-mistral-24b-venice-edition:free",
+          "label": "Venice: Uncensored (free)"
+        },
+        {
+          "id": "meta-llama/llama-3.3-70b-instruct:free",
+          "label": "Meta: Llama 3.3 70B Instruct (free)"
+        },
+        {
+          "id": "meta-llama/llama-3.2-3b-instruct:free",
+          "label": "Meta: Llama 3.2 3B Instruct (free)"
+        },
+        {
+          "id": "nousresearch/hermes-3-llama-3.1-405b:free",
+          "label": "Nous: Hermes 3 405B Instruct (free)"
+        }
+      ]
+    },
+    {
+      "provider": "Ollama Cloud",
+      "provider_id": "ollama-cloud",
+      "models": [
+        {
+          "id": "@ollama-cloud:nemotron-3-ultra",
+          "label": "Nemotron 3 Ultra"
+        },
+        {
+          "id": "@ollama-cloud:kimi-k2:1t",
+          "label": "Kimi K2 (1T)"
+        },
+        {
+          "id": "@ollama-cloud:nemotron-3-nano:30b",
+          "label": "Nemotron 3 Nano (30B)"
+        },
+        {
+          "id": "@ollama-cloud:devstral-small-2:24b",
+          "label": "Devstral Small 2 (24B)"
+        },
+        {
+          "id": "@ollama-cloud:glm-4.6",
+          "label": "GLM 4.6"
+        },
+        {
+          "id": "@ollama-cloud:kimi-k2-thinking",
+          "label": "Kimi K2 Thinking"
+        },
+        {
+          "id": "@ollama-cloud:gemma4:31b",
+          "label": "Gemma4 (31B)"
+        },
+        {
+          "id": "@ollama-cloud:glm-5",
+          "label": "GLM 5"
+        },
+        {
+          "id": "@ollama-cloud:kimi-k2.6",
+          "label": "Kimi K2.6"
+        },
+        {
+          "id": "@ollama-cloud:qwen3-coder:480b",
+          "label": "Qwen3 Coder (480B)"
+        },
+        {
+          "id": "@ollama-cloud:gpt-oss:20b",
+          "label": "GPT OSS (20B)"
+        },
+        {
+          "id": "@ollama-cloud:minimax-m2.1",
+          "label": "Minimax M2.1"
+        },
+        {
+          "id": "@ollama-cloud:ministral-3:3b",
+          "label": "Ministral 3 (3B)"
+        },
+        {
+          "id": "@ollama-cloud:ministral-3:8b",
+          "label": "Ministral 3 (8B)"
+        },
+        {
+          "id": "@ollama-cloud:gemma3:12b",
+          "label": "Gemma3 (12B)"
+        },
+        {
+          "id": "@ollama-cloud:cogito-2.1:671b",
+          "label": "Cogito 2.1 (671B)"
+        },
+        {
+          "id": "@ollama-cloud:kimi-k2.5",
+          "label": "Kimi K2.5"
+        },
+        {
+          "id": "@ollama-cloud:qwen3-next:80b",
+          "label": "Qwen3 Next (80B)"
+        },
+        {
+          "id": "@ollama-cloud:deepseek-v3.2",
+          "label": "Deepseek V3.2"
+        },
+        {
+          "id": "@ollama-cloud:gpt-oss:120b",
+          "label": "GPT OSS (120B)"
+        },
+        {
+          "id": "@ollama-cloud:minimax-m2",
+          "label": "Minimax M2"
+        },
+        {
+          "id": "@ollama-cloud:gemma3:27b",
+          "label": "Gemma3 (27B)"
+        },
+        {
+          "id": "@ollama-cloud:rnj-1:8b",
+          "label": "RNJ 1 (8B)"
+        },
+        {
+          "id": "@ollama-cloud:deepseek-v4-pro",
+          "label": "Deepseek V4 PRO"
+        },
+        {
+          "id": "@ollama-cloud:deepseek-v3.1:671b",
+          "label": "Deepseek V3.1 (671B)"
+        },
+        {
+          "id": "@ollama-cloud:qwen3-vl:235b-instruct",
+          "label": "Qwen3 VL (235B Instruct)"
+        },
+        {
+          "id": "@ollama-cloud:minimax-m2.7",
+          "label": "Minimax M2.7"
+        },
+        {
+          "id": "@ollama-cloud:minimax-m2.5",
+          "label": "Minimax M2.5"
+        },
+        {
+          "id": "@ollama-cloud:gemini-3-flash-preview",
+          "label": "Gemini 3 Flash Preview"
+        },
+        {
+          "id": "@ollama-cloud:gemma3:4b",
+          "label": "Gemma3 (4B)"
+        },
+        {
+          "id": "@ollama-cloud:nemotron-3-super",
+          "label": "Nemotron 3 Super"
+        },
+        {
+          "id": "@ollama-cloud:glm-4.7",
+          "label": "GLM 4.7"
+        },
+        {
+          "id": "@ollama-cloud:minimax-m3",
+          "label": "Minimax M3"
+        },
+        {
+          "id": "@ollama-cloud:ministral-3:14b",
+          "label": "Ministral 3 (14B)"
+        },
+        {
+          "id": "@ollama-cloud:mistral-large-3:675b",
+          "label": "Mistral Large 3 (675B)"
+        },
+        {
+          "id": "@ollama-cloud:qwen3.5:397b",
+          "label": "Qwen3.5 (397B)"
+        },
+        {
+          "id": "@ollama-cloud:glm-5.1",
+          "label": "GLM 5.1"
+        },
+        {
+          "id": "@ollama-cloud:qwen3-coder-next",
+          "label": "Qwen3 Coder Next"
+        },
+        {
+          "id": "@ollama-cloud:deepseek-v4-flash",
+          "label": "Deepseek V4 Flash"
+        },
+        {
+          "id": "@ollama-cloud:qwen3-vl:235b",
+          "label": "Qwen3 VL (235B)"
+        },
+        {
+          "id": "@ollama-cloud:devstral-2:123b",
+          "label": "Devstral 2 (123B)"
+        }
+      ]
+    }
+  ],
+  "_webui_version": "v0.51.224-dirty-44223656"
+}

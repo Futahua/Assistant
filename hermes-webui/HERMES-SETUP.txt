@@ -1,0 +1,225 @@
+Hermes WebUI + Agent — Full Setup Reference
+=============================================
+
+Last updated: 2026-06-02
+
+== OVERVIEW ==
+
+Hermes has two parts:
+  1. hermes-agent   — The AI agent itself (CLI + core engine)
+  2. hermes-webui   — Browser UI that talks to the agent
+
+Config lives in either ~/.hermes\ (legacy) or %LOCALAPPDATA%\hermes\ (new default).
+WebUI reads from %LOCALAPPDATA%\hermes\ on Windows — see Quirk #5.
+
+== DIRECTORY LAYOUT ==
+
+D:\LapSlop brotherhood\Programs\                    # Syncthing root — syncs to all devices
+  ├── hermes-webui\                                  # WebUI repo (browser interface)
+  │   ├── server.py                                  #   Entry point
+  │   ├── start.ps1                                  #   Windows launcher (use this)
+  │   ├── starthermeswebui.bat                       #   Alternative launcher (opens browser)
+  │   ├── hermes-dashboard.bat                       #   CLI dashboard on port 9119
+  │   ├── HERMES-SETUP.txt                           #   This file
+  │   ├── api\config.py                              #   Agent discovery + provider resolution
+  │   ├── api\                                       #   All backend API routes
+  │   └── .venv\                                     #   WebUI Python venv (web + agent deps)
+  │
+  ├── hermes-agent\                                  # Agent repo (MUST be sibling of webui)
+  │   ├── run_agent.py                               #   AIAgent core class
+  │   ├── cli.py                                     #   CLI loop
+  │   ├── tools\                                     #   Tool implementations (file_operations.py etc.)
+  │   ├── agent\                                     #   Agent internals
+  │   ├── hermes_cli\                                #   CLI subcommands, setup, plugins
+  │   ├── plugins\model-providers\nous\              #   Nous OAuth + inference plugin
+  │   └── pyproject.toml                             #   Dependencies
+  │
+  └── HermesAI\                                      # Old install artifact (keep for full config)
+      └── .hermes\                                   # Full agent config (source of truth)
+          ├── config.yaml
+          ├── .env
+          ├── auth.json
+          ├── sessions\  logs\  skills\  memories\  cron\  gateway\  state.db
+
+C:\Users\admin\.hermes\                             # Legacy config location (POSIX default)
+  ├── config.yaml                                    #   Provider: nous, model: stepfun/step-3.7-flash:free
+  ├── .env                                           #   API keys (GOOGLE_API_KEY, DISCORD_BOT_TOKEN)
+  └── auth.json                                      #   Nous OAuth token + credential pool
+
+C:\Users\admin\AppData\Local\hermes\                # Windows default HERMES_HOME (WebUI reads this!)
+  ├── config.yaml                                    #   Copied from ~\.hermes\ — MUST be present
+  ├── .env                                           #   Copied from ~\.hermes\
+  ├── auth.json                                      #   Copied from ~\.hermes\ — MUST have nous provider
+  ├── webui\                                         #   WebUI state (settings.json, sessions, etc.)
+  ├── sessions\                                      #   Agent session store
+  ├── logs\  skills\  memories\  cron\  hooks\       #   Agent runtime data
+  └── bin\rg.exe                                     #   Standalone ripgrep binary
+
+== HOW HERMES AGENT IS INSTALLED ==
+
+- No separate agent venv — agent deps are installed into the WebUI's .venv
+- The `hermes` CLI is available via the WebUI venv:
+    D:\LapSlop brotherhood\Programs\hermes-webui\.venv\Scripts\hermes.exe
+    # or activate:
+    D:\LapSlop brotherhood\Programs\hermes-webui\.venv\Scripts\Activate.ps1
+    hermes chat
+
+== HOW TO START WEBUI ==
+
+    cd "D:\LapSlop brotherhood\Programs\hermes-webui"
+    .\start.ps1
+
+Opens at http://127.0.0.1:8787
+
+== QUIRKS DOCUMENTED ==
+
+1. AGENT DISCOVERY
+   - api\config.py:_discover_agent_dir() searches 8 paths for run_agent.py
+   - Agent MUST be sibling of webui repo: Programs\hermes-agent beside Programs\hermes-webui
+   - Webui finds it via path #3: repo parent dir + "hermes-agent"
+   - Syncthing replicates sibling layout to all devices — zero-config
+
+2. MISSING PYTHON DEPS
+   - Webui's .venv needs agent dependencies (python-dotenv, openai==2.24.0, httpx, etc.)
+   - Installed via: .venv\Scripts\pip install <deps>
+   - Webui runs on ITS OWN .venv, not the agent's
+
+3. ENV VAR CONFIG
+   - HERMES_WEBUI_AGENT_DIR — override agent dir (not needed with sibling layout)
+   - HERMES_HOME — override config dir (useful for testing; default is platform-specific)
+   - HERMES_WEBUI_STATE_DIR — override state dir
+
+4. PROVIDER AUTH (Nous Free Tier)
+   - Provider: nous (Nous Research Portal)
+   - Base URL: https://inference-api.nousresearch.com/v1
+   - Model: stepfun/step-3.7-flash:free (pricing: prompt=0, completion=0 = free)
+   - Authenticated via OAuth device code flow (hermes model / hermes auth add nous)
+   - Token stored in auth.json (both ~/.hermes\ and %LOCALAPPDATA%\hermes\)
+   - Token expires every 15 minutes — auto-refreshed via refresh_token in auth.json
+   - Rate limits: 10 RPM, 80000 TPM on free tier
+   - Also have GOOGLE_API_KEY for Gemini (in .env) as fallback
+
+5. WINDOWS HERMES_HOME MIGRATION (CRITICAL)
+   - On Windows, the agent's default HERMES_HOME is %LOCALAPPDATA%\hermes\
+   - On POSIX, the default is ~/.hermes/
+   - The webui's _platform_default_hermes_home() (api/paths.py:44) returns the
+     Windows-appropriate default. Migration logic at line 70-76:
+       1. Check if %LOCALAPPDATA%\hermes\ has webui state → use it
+       2. Else check if ~/.hermes\ has webui state → use legacy as fallback
+       3. Otherwise default to %LOCALAPPDATA%\hermes\
+   - PROBLEM: If %LOCALAPPDATA%\hermes\ already has webui state (e.g. from
+     a prior run), the webui NEVER looks at ~/.hermes\ — even though the
+     config.yaml, .env, and auth.json might only exist at the legacy path.
+   - SYMPTOM: WebUI shows no active provider, no models, "Provider mismatch"
+     or "unauthorized" when trying to chat.
+   - FIX: Copy the three key files from ~/.hermes\ to %LOCALAPPDATA%\hermes\:
+       Copy-Item "$env:USERPROFILE\.hermes\config.yaml" "$env:LOCALAPPDATA\hermes\"
+       Copy-Item "$env:USERPROFILE\.hermes\.env"       "$env:LOCALAPPDATA\hermes\"
+       Copy-Item "$env:USERPROFILE\.hermes\auth.json"  "$env:LOCALAPPDATA\hermes\"
+   - Then restart webui.
+   - PER-DEVICE: These copies are NOT synced — must be done on each device.
+
+6. NOUS OAUTH TOKEN REFRESH
+   - Token obtained via device code flow lasts 900 seconds (15 min)
+   - Auto-refresh happens 120 seconds before expiry (ACCESS_TOKEN_REFRESH_SKEW_SECONDS)
+   - Refresh token is single-use / rotating — each refresh returns a new refresh_token
+   - Refresh POST to https://portal.nousresearch.com/oauth/token
+     with grant_type=refresh_token + x-nous-refresh-token header
+   - On 429 (rate limit), retry is handled by agent/nous_rate_guard.py
+   - If refresh fails with invalid_grant → state quarantined → user must re-auth
+   - Shared state at ~/.hermes/shared/nous_auth.json — re-imported by sibling profiles
+   - To force re-auth from CLI: hermes auth add nous --type oauth
+
+7. WINDOWS BASH / UNIX TOOLCHAIN
+   - Agent needs find/grep/rg on Windows — Git Bash provides them
+   - Git Bash at C:\Program Files\Git\usr\bin\ — must be in PATH
+   - Fix: ~/.bashrc exports PATH; ~/.bash_profile sources .bashrc
+   - Agent's init_session runs bash -l → sources chain → correct PATH in snapshot
+   - Snapshot sourced before every tool command so find/grep are available
+
+8. RIPGREP (rg) ON WINDOWS
+   - Standalone rg.exe (v14.1.1) at %LOCALAPPDATA%\hermes\bin\rg.exe
+   - This is a NATIVE Windows binary — accepts D:\ paths with backslashes
+   - PATH in ~/.bashrc: export PATH="$PATH:/c/Users/admin/AppData/Local/hermes/bin"
+   - search_files uses rg in _search_files_rg() (file_operations.py:1891)
+     and _search_with_rg() (content search). Falls back to find/grep if rg
+     not found via _has_command('rg').
+   - Standalone rg.exe ≠ MSYS2 rg.exe (which expects POSIX /c/ paths)
+   - Verify: command -v rg → /c/Users/admin/AppData/Local/hermes/bin/rg
+
+== SYNCTHING — WHAT SYNCES AND WHAT DOESN'T ==
+
+  D:\LapSlop brotherhood\Programs\ is the Syncthing root.
+  Everything inside it syncs to all devices automatically.
+
+  SYNCED (automatic):
+    hermes-webui\                                    — WebUI repo ✅
+    hermes-agent\                                    — Agent repo ✅
+    HermesAI\.hermes\                                — Original full config ✅
+
+  NOT SYNCED (per-device setup required):
+    %LOCALAPPDATA%\hermes\config.yaml                — Copy from ~\.hermes\
+    %LOCALAPPDATA%\hermes\.env                       — Copy from ~\.hermes\
+    %LOCALAPPDATA%\hermes\auth.json                  — Copy from ~\.hermes\
+    C:\Users\admin\.bashrc                           — Create with PATH exports
+    C:\Users\admin\.bash_profile                     — Create with "source ~/.bashrc"
+    %LOCALAPPDATA%\hermes\bin\rg.exe                 — Download ripgrep 14.1.1
+    WebUI .venv\                                     — Recreate: python -m venv .venv + pip install deps
+    ~/.hermes/shared/nous_auth.json                  — May not exist until first Nous auth
+
+  PER-DEVICE SETUP CHECKLIST:
+    1. Sync repos via Syncthing (Programs\ → all devices)
+    2. Ensure sibling layout: hermes-agent next to hermes-webui
+    3. Copy config to %LOCALAPPDATA%\hermes\:
+         Copy-Item "$env:USERPROFILE\.hermes\config.yaml" "$env:LOCALAPPDATA\hermes\"
+         Copy-Item "$env:USERPROFILE\.hermes\.env"       "$env:LOCALAPPDATA\hermes\"
+         Copy-Item "$env:USERPROFILE\.hermes\auth.json"  "$env:LOCALAPPDATA\hermes\"
+    4. Create ~\.bashrc:
+         export PATH="/c/Program Files/Git/usr/bin:$PATH"
+         export PATH="$PATH:/c/Users/admin/AppData/Local/hermes/bin"
+    5. Create ~\.bash_profile:
+         source ~/.bashrc
+    6. Download rg.exe to %LOCALAPPDATA%\hermes\bin\ from GitHub releases
+    7. Recreate webui venv:
+         cd hermes-webui
+         python -m venv .venv
+         .venv\Scripts\pip install -r requirements.txt
+         .venv\Scripts\pip install python-dotenv httpx openai==2.24.0 rich tenacity fire
+    8. Run .\start.ps1
+    9. Verify: http://127.0.0.1:8787 — should show "stepfun/step-3.7-flash:free" as model
+
+== KEY COMMANDS ==
+
+    # Start WebUI
+    D:\LapSlop brotherhood\Programs\hermes-webui\start.ps1
+
+    # Debug: check what HERMES_HOME the webui sees
+    & "D:\...\.venv\Scripts\python.exe" -c "import sys; sys.path.insert(0,r'D:\...\hermes-webui'); from api.profiles import get_active_hermes_home; print(get_active_hermes_home())"
+
+    # Force re-auth with Nous
+    & "D:\...\.venv\Scripts\hermes.exe" auth add nous
+
+    # Check auth status
+    & "D:\...\.venv\Scripts\hermes.exe" status
+
+    # Use CLI agent
+    $env:HERMES_HOME = "D:\LapSlop brotherhood\Programs\HermesAI\.hermes"
+    & "D:\...\.venv\Scripts\hermes.exe" chat
+
+== IMPORTANT FILES ==
+
+  WebUI:
+    hermes-webui\server.py                           — Entry point
+    hermes-webui\api\config.py                       — Agent discovery + settings/models
+    hermes-webui\api\routes.py                       — HTTP route handlers
+    hermes-webui\api\streaming.py                    — AIAgent streaming + error handling
+    hermes-webui\api\paths.py                        — Platform path resolution (hermes_home)
+    hermes-webui\api\profiles.py                     — Profile management
+    hermes-webui\api\oauth.py                        — OAuth token handling + self-heal
+
+  Agent:
+    hermes-agent\tools\file_operations.py            — search_files, _search_files_rg, _has_command
+    hermes-agent\tools\environments\base.py          — init_session, _wrap_command, snapshot
+    hermes-agent\tools\environments\local.py         — LocalEnvironment, _find_bash, _make_run_env
+    hermes-agent\hermes_cli\auth.py                  — _nous_device_code_login, _refresh_access_token
+    hermes-agent\plugins\model-providers\nous\       — Nous provider plugin

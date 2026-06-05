@@ -1,0 +1,3 @@
+context_lengths:
+  stepfun/step-3.7-flash:free@https://inference-api.nousresearch.com/v1: 256000
+  stepfun/step-3.7-flash@https://inference-api.nousresearch.com/v1: 256000

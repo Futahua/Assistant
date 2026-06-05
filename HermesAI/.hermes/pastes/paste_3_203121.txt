@@ -1,0 +1,16 @@
+You can spin up a brand new session and hand the agent all the prior context and installation rules in one go.
+
+Start a new session (or use the `/new` command) and send this prompt:
+
+```text
+We are installing Hermes WebUI on a Windows machine. The repository has already been cloned to:
+D:/LapSlop brotherhood/Programs/hermes-webui
+
+Prior attempt context & instructions:
+1. Running 'python3 bootstrap.py' directly fails with 'AssertionError: SRE module mismatch' due to a uv/cpython 3.11 environment conflict. 
+2. The system has a working Python 3.14.3 executable available at 'C:\Users\admin\AppData\Local\Microsoft\WindowsApps\python.exe'.
+3. Do NOT delegate tasks to google/gemini-2.5-flash (it returns HTTP 404). If you must use the 'delegate_task' tool, explicitly override the model parameter to use your own current model.
+
+Please proceed with setting up the virtual environment and completing the installation of hermes-webui using the working Python path.
+
+```

@@ -1,0 +1,15 @@
+Hermes is not fully importable from the Web UI yet. Finish bootstrap or fix the agent install before provider setup will work.
+Hermes Agent
+Missing or partially importable
+Provider config
+Needs verification
+Password
+Not enabled yet
+Config file: C:\Users\admin\.hermes\config.yaml
+
+.env file: C:\Users\admin\.hermes\.env
+
+Hermes is not fully importable from the Web UI yet. Finish bootstrap or fix the agent install before provider setup will work.
+
+Missing imports: run_agent
+

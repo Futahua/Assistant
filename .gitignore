@@ -1,0 +1,58 @@
+# Virtual environments
+venv/
+.venv/
+discord/discord-bridge/.venv/
+discord/discord-openclaw/.venv/
+hermes-agent/venv/
+
+# Caches and temporary files
+**/__pycache__/
+**/*.pyc
+**/*.tmp
+*.tmp
+.pytest_cache/
+.local/
+sandboxes/
+sessions/
+audio_cache/
+image_cache/
+cache/
+.skills_prompt_snapshot.json
+.update_check
+
+# Databases and locks
+*.db
+*.db-shm
+*.db-wal
+auth.lock
+gateway.lock
+gateway.pid
+.session_id
+
+# Local configs and secrets
+.env
+discord/discord-bridge/.env
+discord/discord-openclaw/.env
+hermes-agent/.env
+HermesAI/.env
+HermesAI/auth.json
+HermesAI/gateway_state.json
+HermesAI/kanban.db
+HermesAI/state.db
+HermesAI/state.db-shm
+HermesAI/state.db-wal
+HermesAI/discord_threads.json
+HermesAI/channel_directory.json
+HermesAI/quizlet_raw_prompt.md
+
+# Logs
+*.log
+discord/discord-bridge/bridge.log
+discord/discord-openclaw/openclaw.log
+discord/state_manager.log
+discord/discord-bridge/start_err.log
+discord/discord-bridge/start_out.log
+
+# Temporary / OS files
+.DS_Store
+Thumbs.db

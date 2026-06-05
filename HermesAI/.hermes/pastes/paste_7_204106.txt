@@ -1,0 +1,9 @@
+To complete the installation, run the following command in PowerShell:
+
+PowerShell
+cd "D:\LapSlop brotherhood\Programs\hermes-webui"
+docker compose up -d
+Once Docker pulls the image and starts the container, open your browser and navigate to:
+�� http://localhost:8787
+
+If the page fails to load or shows errors, run docker compose logs to check for the permission issues the agent mentioned. If they appear, let the agent know so it can inject the HERMES_SKIP_CHMOD=1 variable.

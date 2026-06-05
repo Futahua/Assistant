@@ -1,0 +1,93 @@
+{
+  "coding-cli-workflow": {
+    "archived_at": null,
+    "created_at": "2026-06-02T13:23:22.071378+00:00",
+    "created_by": "agent",
+    "last_patched_at": null,
+    "last_used_at": "2026-06-04T11:00:46.073470+00:00",
+    "last_viewed_at": "2026-06-04T11:00:46.065399+00:00",
+    "patch_count": 0,
+    "pinned": false,
+    "state": "active",
+    "use_count": 4,
+    "view_count": 4
+  },
+  "hermes-agent": {
+    "archived_at": null,
+    "created_at": "2026-06-02T12:14:05.257634+00:00",
+    "created_by": null,
+    "last_patched_at": "2026-06-02T13:33:59.069598+00:00",
+    "last_used_at": "2026-06-03T14:24:45.636235+00:00",
+    "last_viewed_at": "2026-06-03T14:24:45.626228+00:00",
+    "patch_count": 2,
+    "pinned": false,
+    "state": "active",
+    "use_count": 7,
+    "view_count": 7
+  },
+  "hermes-webui-windows-native-setup": {
+    "archived_at": null,
+    "created_at": "2026-06-02T13:41:32.331023+00:00",
+    "created_by": "agent",
+    "last_patched_at": "2026-06-02T13:41:44.052275+00:00",
+    "last_used_at": null,
+    "last_viewed_at": null,
+    "patch_count": 1,
+    "pinned": false,
+    "state": "active",
+    "use_count": 0,
+    "view_count": 0
+  },
+  "opencode": {
+    "archived_at": null,
+    "created_at": "2026-06-03T14:24:44.609463+00:00",
+    "created_by": null,
+    "last_patched_at": "2026-06-03T18:40:53.122524+00:00",
+    "last_used_at": "2026-06-04T11:00:48.096411+00:00",
+    "last_viewed_at": "2026-06-04T11:00:48.087418+00:00",
+    "patch_count": 21,
+    "pinned": false,
+    "state": "active",
+    "use_count": 14,
+    "view_count": 14
+  },
+  "opencode-windows-relay": {
+    "archived_at": null,
+    "created_at": "2026-06-03T14:25:06.264039+00:00",
+    "created_by": "agent",
+    "last_patched_at": "2026-06-04T11:03:08.174974+00:00",
+    "last_used_at": "2026-06-04T11:03:17.750057+00:00",
+    "last_viewed_at": "2026-06-04T11:03:17.740611+00:00",
+    "patch_count": 27,
+    "pinned": false,
+    "state": "active",
+    "use_count": 25,
+    "view_count": 25
+  },
+  "requesting-code-review": {
+    "archived_at": null,
+    "created_at": "2026-06-02T13:41:15.820419+00:00",
+    "created_by": null,
+    "last_patched_at": "2026-06-02T13:41:50.130174+00:00",
+    "last_used_at": "2026-06-02T13:41:15.840519+00:00",
+    "last_viewed_at": "2026-06-02T13:41:15.820419+00:00",
+    "patch_count": 1,
+    "pinned": false,
+    "state": "active",
+    "use_count": 1,
+    "view_count": 1
+  },
+  "spike": {
+    "archived_at": null,
+    "created_at": "2026-06-02T13:23:03.447263+00:00",
+    "created_by": null,
+    "last_patched_at": null,
+    "last_used_at": "2026-06-02T13:23:03.454317+00:00",
+    "last_viewed_at": "2026-06-02T13:23:03.447263+00:00",
+    "patch_count": 0,
+    "pinned": false,
+    "state": "active",
+    "use_count": 1,
+    "view_count": 1
+  }
+}

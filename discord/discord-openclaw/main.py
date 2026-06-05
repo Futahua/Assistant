@@ -1,0 +1,470 @@
+import discord
+from discord import app_commands
+import os, asyncio, json, urllib.request, urllib.error, urllib.parse
+import base64, logging, time, random, string
+from datetime import datetime, timezone
+from pathlib import Path
+from dotenv import load_dotenv
+
+import sys
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+import state_manager
+
+load_dotenv(override=True)
+
+# ── Config ──────────────────────────────────────────────────────────
+DISCORD_TOKEN = os.getenv("DISCORD_BOT_TOKEN")
+CHANNEL_ID = int(os.getenv("CHANNEL_ID", "1497189738124279890"))
+CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY")
+CEREBRAS_MODEL = os.getenv("CEREBRAS_MODEL", "llama-3.3-70b")
+CEREBRAS_URL = f"{os.getenv('CEREBRAS_BASE_URL', 'https://api.cerebras.ai/v1')}/chat/completions"
+
+# Apply persistent cache overrides
+CONFIG_CACHE_FILE = Path(".active_model.json")
+if CONFIG_CACHE_FILE.exists():
+    try:
+        active_cfg = json.loads(CONFIG_CACHE_FILE.read_text(encoding="utf-8"))
+        CEREBRAS_MODEL = active_cfg.get("model", CEREBRAS_MODEL)
+        base_url = active_cfg.get("base_url")
+        if base_url:
+            CEREBRAS_URL = base_url.rstrip("/") + "/chat/completions"
+        key_env = active_cfg.get("api_key_env_name")
+        if key_env:
+            CEREBRAS_API_KEY = os.getenv(key_env, CEREBRAS_API_KEY)
+    except Exception:
+        pass
+
+IM_MINKOOK_ID = 1497085263288074350
+HERMES_HOME = Path(os.getenv("HERMES_HOME", r"D:\LapSlop brotherhood\Programs\HermesAI\.hermes"))
+MEMORY_FILE = HERMES_HOME / "memories" / "MEMORY.md"
+USER_FILE = HERMES_HOME / "memories" / "USER.md"
+SKILLS_DIR = HERMES_HOME / "skills"
+BOT_ID = 1512128614777360454
+
+session_history = []
+MAX_HISTORY = 20
+_last_response_time = 0
+
+start_time = time.time()
+
+LOG_FILE = Path("openclaw.log")
+
+# ── Logging ─────────────────────────────────────────────────────────
+def log(level, msg):
+    ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    line = f"[{ts}] [{level}] {msg}"
+    print(line.encode("utf-8", errors="replace").decode("utf-8", errors="replace"))
+    try:
+        with open(LOG_FILE, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
+    except Exception:
+        pass
+
+# ── Context Injection ───────────────────────────────────────────────
+def read_file_safe(path):
+    try:
+        return path.read_text(encoding="utf-8")
+    except Exception:
+        return ""
+
+def inject_context(user_msg, is_first=False):
+    parts = []
+    parts.append(
+        "You are OpenClaw (known as @FASHION on Discord), an intelligent AI assistant. "
+        "You operate in a collaborative agent network with peer bots to solve user tasks."
+    )
+    parts.append(
+        "## Discord Bot Network Environment\n"
+        "Here are the network details and user IDs:\n"
+        "- User (d / gnarlypzofbread): `<@893349421893451818>`\n"
+        "- @Im Minkook (Hermes Gateway Bot): `<@1497085263288074350>`\n"
+        "- @FASHION (OpenClaw - You): `<@1512128614777360454>`\n"
+        "- @RoketPunchaBluu (Bridge Bot / Local Execution): `<@1511680739559739392>`\n\n"
+        "## Collaboration & Reasoning Guidelines:\n"
+        "- **Direct Communication (CRITICAL MENTION FORMATING):** Speak directly to other bots using their exact mention tags (e.g. `<@1511680739559739392>` to speak to RoketPunchaBluu or `<@1497085263288074350>` to speak to Im Minkook) when you need to delegate or request actions.\n"
+        "  * CRITICAL: You must ALWAYS format pings using the exact angle-bracket numeric syntax `<@ID>`. Never use raw text names like `@Im Minkook`, `@RoketPunchaBluu`, `Minkook`, or `Roket` to mention them, or the turn state machine will fail to hand off the turn.\n"
+        "- **No Meta-Reporting:** Do not explain or report intermediate bot-to-bot actions to the user (e.g. do NOT say 'Forwarding to Roket' or 'Tagging Hermes now'). Just send the tag and the query directly.\n"
+        "- **Halt & Wait:** Once you mention another bot, stop writing immediately and let them respond. Only reply directly to the user (d) when you have the final, resolved output or need user input."
+    )
+    if is_first:
+        mem = read_file_safe(MEMORY_FILE)
+        usr = read_file_safe(USER_FILE)
+        if mem:
+            parts.append("## Persistent Memory\n" + mem)
+        if usr:
+            parts.append("## User Profile\n" + usr)
+        skills = sorted(SKILLS_DIR.glob("*/SKILL.md")) if SKILLS_DIR.exists() else []
+        if skills:
+            skill_block = "## Available Skills\n"
+            for s in skills:
+                skill_block += f"- {s.parent.name}\n"
+            parts.append(skill_block)
+    parts.append("Keep responses concise and direct. The user is d (username gnarlypzofbread, ID <@893349421893451818>) on Discord.")
+    system = "\n\n".join(parts)
+    return system
+
+
+# ── Cerebras API call ───────────────────────────────────────────────
+async def call_cerebras(system_prompt, user_msg, retries=3):
+    messages = [{"role": "system", "content": system_prompt}]
+    for h in session_history[-MAX_HISTORY:]:
+        messages.append(h)
+    messages.append({"role": "user", "content": user_msg})
+
+    payload = json.dumps({
+        "model": CEREBRAS_MODEL,
+        "messages": messages,
+        "temperature": 0.7,
+        "max_tokens": 2048,
+    }).encode("utf-8")
+
+    req = urllib.request.Request(
+        CEREBRAS_URL,
+        data=payload,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {CEREBRAS_API_KEY}",
+            "User-Agent": "OpenClawBot/1.0",
+        },
+        method="POST",
+    )
+
+    def _do_request():
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    for attempt in range(retries):
+        try:
+            data = await asyncio.to_thread(_do_request)
+            content = data["choices"][0]["message"]["content"]
+            session_history.append({"role": "assistant", "content": content})
+            return content
+        except urllib.error.HTTPError as e:
+            code = e.code
+            body = e.read().decode("utf-8", errors="replace")
+            if code == 429 and attempt < retries - 1:
+                wait = 5 * (2 ** attempt)
+                log("WARN", f"Rate limited (429), retrying in {wait}s (attempt {attempt+1}/{retries})")
+                await asyncio.sleep(wait)
+                continue
+            log("ERROR", f"Cerebras HTTP {code}: {body[:300]}")
+            if code == 429:
+                return "Cerebras is rate-limited right now. Try again in a minute."
+            return f"Error calling Cerebras: HTTP {code}"
+        except Exception as e:
+            log("ERROR", f"Cerebras API error: {e}")
+            return f"Error calling Cerebras: {e}"
+    return "Cerebras is busy right now. Try again later."
+
+# ── Message Chunking ────────────────────────────────────────────
+async def _send_long(channel, text):
+    """Send a message, splitting into chunks if > 1900 chars."""
+    if len(text) <= 1900:
+        await channel.send(text)
+        return
+    while text:
+        if len(text) <= 1900:
+            await channel.send(text)
+            break
+        split_at = text.rfind("\n", 0, 1900)
+        if split_at == -1:
+            split_at = 1900
+        await channel.send(text[:split_at])
+        text = text[split_at:].strip()
+
+# ── Discord Client ──────────────────────────────────────────────────
+class OpenClawClient(discord.Client):
+    def __init__(self):
+        intents = discord.Intents.default()
+        intents.message_content = True
+        super().__init__(intents=intents)
+        self.tree = app_commands.CommandTree(self)
+
+    async def on_ready(self):
+        log("INFO", f"OpenClaw logged in as {self.user} (ID: {self.user.id})")
+        try:
+            channel = self.get_channel(CHANNEL_ID)
+            if channel:
+                self.tree.copy_global_to(guild=channel.guild)
+                synced = await self.tree.sync(guild=channel.guild)
+                log("INFO", f"Synced {len(synced)} guild slash command(s)")
+                await channel.send("🟢 OpenClaw is online")
+            else:
+                synced = await self.tree.sync()
+                log("INFO", f"Synced {len(synced)} global slash command(s)")
+        except Exception as e:
+            log("ERROR", f"Slash sync failed: {e}")
+
+    async def on_message(self, message):
+        global _last_response_time, session_history
+        try:
+            log("DEBUG", f"on_message event: author={message.author} (bot={message.author.bot}), channel={message.channel.id}, mentions={len(message.mentions)}, content='{message.content}'")
+            if message.author == self.user:
+                return
+
+            # Turn-based state machine gate
+            if not message.author.bot:
+                state_manager.set_state("user", "user")
+            else:
+                if not state_manager.check_turn("openclaw"):
+                    return
+
+            has_prefix = message.content.strip().startswith("/openclaw")
+
+            bot_mentioned = self.user in message.mentions
+            if not bot_mentioned and message.guild and message.guild.me:
+                bot_mentioned = any(role in message.guild.me.roles for role in message.role_mentions)
+
+            if message.author.bot:
+                mention_in_text = (
+                    f"<@{self.user.id}>" in message.content or 
+                    f"<@!{self.user.id}>" in message.content or
+                    (message.guild and message.guild.me and any(f"<@&{role.id}>" in message.content for role in message.guild.me.roles))
+                )
+                if not (mention_in_text or has_prefix):
+                    return
+
+            is_dm = isinstance(message.channel, discord.DMChannel)
+            is_target_channel = is_dm or message.channel.id == CHANNEL_ID
+            if not is_target_channel:
+                return
+
+            if not (is_dm or bot_mentioned or has_prefix):
+                return
+
+            async with message.channel.typing():
+                user_msg = message.content
+                if message.guild and message.guild.me:
+                    for role in message.guild.me.roles:
+                        user_msg = user_msg.replace(f"<@&{role.id}>", f"<@{self.user.id}>")
+                if has_prefix:
+                    user_msg = user_msg[len("/openclaw"):].strip()
+
+                is_first = len(session_history) == 0
+                system_prompt = inject_context(user_msg, is_first=is_first)
+
+                log("INFO", f"From {message.author} (ID {message.author.id}): {user_msg[:100]}")
+                response = await call_cerebras(system_prompt, user_msg)
+                log("INFO", f"Response: {response[:200]}")
+
+                _last_response_time = time.time()
+
+                if message.author.id == IM_MINKOOK_ID:
+                    mention_str = f"<@{IM_MINKOOK_ID}>"
+                    if mention_str not in response and f"<@!{IM_MINKOOK_ID}>" not in response:
+                        response = f"{mention_str} {response}"
+
+                state_manager.transition_by_response(response, "openclaw")
+                await _send_long(message.channel, response)
+        except Exception as e:
+            log("ERROR", f"Exception in on_message: {e}")
+
+client = OpenClawClient()
+
+# ── Model Switch UI & Presets ─────────────────────────────────────────
+PRESETS = {
+    "cerebras-llama-3.3": {
+        "label": "Cerebras - Llama 3.3 70B",
+        "description": "Direct Cerebras inference (llama-3.3-70b)",
+        "model": "llama-3.3-70b",
+        "base_url": "https://api.cerebras.ai/v1",
+        "api_key_env_name": "CEREBRAS_API_KEY"
+    },
+    "cerebras-gpt-oss": {
+        "label": "Cerebras - GPT OSS 120B",
+        "description": "Direct Cerebras preview (gpt-oss-120b)",
+        "model": "gpt-oss-120b",
+        "base_url": "https://api.cerebras.ai/v1",
+        "api_key_env_name": "CEREBRAS_API_KEY"
+    },
+    "openrouter-free": {
+        "label": "OpenRouter - Smart Free Router",
+        "description": "Auto-routes to currently available free model",
+        "model": "openrouter/free",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key_env_name": "OPENROUTER_API_KEY"
+    },
+    "openrouter-gemma-2-free": {
+        "label": "OpenRouter - Gemma 2 9B (Free)",
+        "description": "Google's Gemma 2 9B model (free tier)",
+        "model": "google/gemma-2-9b-it:free",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key_env_name": "OPENROUTER_API_KEY"
+    },
+    "openrouter-llama-3.3": {
+        "label": "OpenRouter - Llama 3.3 70B",
+        "description": "Meta's Llama 3.3 70B via OpenRouter (paid)",
+        "model": "meta-llama/llama-3.3-70b-instruct",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key_env_name": "OPENROUTER_API_KEY"
+    }
+}
+
+def save_active_config(model, base_url, api_key_env_name):
+    try:
+        data = {
+            "model": model,
+            "base_url": base_url,
+            "api_key_env_name": api_key_env_name
+        }
+        CONFIG_CACHE_FILE.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception as e:
+        log("ERROR", f"Failed to save active config: {e}")
+
+class ModelSelect(discord.ui.Select):
+    def __init__(self):
+        options = [
+            discord.SelectOption(
+                label=p["label"],
+                value=key,
+                description=p["description"][:100]
+            ) for key, p in PRESETS.items()
+        ]
+        super().__init__(
+            placeholder="Choose a model preset...",
+            min_values=1,
+            max_values=1,
+            options=options
+        )
+
+    async def callback(self, interaction: discord.Interaction):
+        global CEREBRAS_MODEL, CEREBRAS_URL, CEREBRAS_API_KEY
+        preset_key = self.values[0]
+        preset = PRESETS[preset_key]
+        
+        env_key_name = preset["api_key_env_name"]
+        api_key = os.getenv(env_key_name)
+        if not api_key:
+            await interaction.response.send_message(
+                f"❌ Cannot switch: `{env_key_name}` is not defined or empty in your `.env` file.",
+                ephemeral=True
+            )
+            return
+
+        # Update globals
+        CEREBRAS_MODEL = preset["model"]
+        CEREBRAS_URL = preset["base_url"].rstrip("/") + "/chat/completions"
+        CEREBRAS_API_KEY = api_key
+        
+        save_active_config(CEREBRAS_MODEL, preset["base_url"], env_key_name)
+        
+        await interaction.response.send_message(
+            f"✅ Switched dynamically to **{preset['label']}**!\n"
+            f"• Model ID: `{CEREBRAS_MODEL}`\n"
+            f"• Base URL: `{preset['base_url']}`",
+            ephemeral=True
+        )
+
+class ModelSwitchView(discord.ui.View):
+    def __init__(self):
+        super().__init__(timeout=60)
+        self.add_item(ModelSelect())
+
+@client.tree.command(name="openclaw-model", description="Switch between pre-configured OpenClaw model presets")
+async def model_cmd(interaction: discord.Interaction):
+    global CEREBRAS_MODEL, CEREBRAS_URL
+    current_status = (
+        f"💡 **Current OpenClaw Configuration:**\n"
+        f"• Active Model: `{CEREBRAS_MODEL}`\n"
+        f"• API Endpoint: `{CEREBRAS_URL}`\n\n"
+        f"Choose a working model preset from the dropdown to switch dynamically:"
+    )
+    view = ModelSwitchView()
+    await interaction.response.send_message(current_status, view=view, ephemeral=True)
+
+# ── Slash Commands ──────────────────────────────────────────────────
+@client.tree.command(name="openclaw", description="Send a prompt to OpenClaw (Cerebras)")
+@app_commands.describe(prompt="Your question or instruction")
+async def openclaw_cmd(interaction: discord.Interaction, prompt: str):
+    global _last_response_time
+    # Turn gate: refuse if another bot holds the floor
+    if not state_manager.check_turn("openclaw"):
+        await interaction.response.send_message(
+            "⏳ Another bot is currently processing. Please wait or use `/reset-turn`.",
+            ephemeral=True,
+        )
+        return
+    await interaction.response.defer()
+    is_first = len(session_history) == 0
+    system_prompt = inject_context(prompt, is_first=is_first)
+    log("INFO", f"Slash from {interaction.user}: {prompt[:100]}")
+    response = await call_cerebras(system_prompt, prompt)
+    _last_response_time = time.time()
+    if interaction.user.id != IM_MINKOOK_ID:
+        response = f"<@{IM_MINKOOK_ID}> {response}"
+    if len(response) > 1900:
+        response = response[:1900] + "\n*(truncated)*"
+    state_manager.transition_by_response(response, "openclaw")
+    await interaction.followup.send(response)
+
+@client.tree.command(name="status", description="OpenClaw health and session info")
+async def status_cmd(interaction: discord.Interaction):
+    uptime = time.time() - start_time
+    h, r = divmod(int(uptime), 3600)
+    m, s = divmod(r, 60)
+    await interaction.response.send_message(
+        f"**OpenClaw Status**\n"
+        f"Model: {CEREBRAS_MODEL}\n"
+        f"Uptime: {h}h {m}m {s}s\n"
+        f"History turns: {len(session_history)}"
+    )
+
+@client.tree.command(name="session", description="Manage conversation session")
+@app_commands.describe(action="new or status")
+async def session_cmd(interaction: discord.Interaction, action: str):
+    global session_history
+    if action == "new":
+        session_history = []
+        await interaction.response.send_message("Session reset.")
+    elif action == "status":
+        await interaction.response.send_message(f"History: {len(session_history)} turns")
+    else:
+        await interaction.response.send_message("Use `/session new` or `/session status`")
+
+@client.tree.command(name="help", description="Show all commands")
+async def help_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        "**OpenClaw Commands**\n"
+        "`/openclaw <prompt>` — Ask OpenClaw (Cerebras)\n"
+        "`/status` — Bot health\n"
+        "`/session new` — Reset conversation\n"
+        "`/session status` — Show history size\n"
+        "`/help` — This message\n"
+        "`/stop` — Shut down"
+    )
+
+@client.tree.command(name="stop", description="Shut down OpenClaw")
+async def stop_cmd(interaction: discord.Interaction):
+    await interaction.response.send_message("Shutting down...")
+    await client.close()
+
+@client.tree.command(name="reset-turn", description="Force reset the state machine's active turn to 'user'")
+async def reset_turn_cmd(interaction: discord.Interaction):
+    state_manager.set_state("user", str(interaction.user))
+    await interaction.response.send_message("🔄 The Discord bot network active turn has been reset to **user**.", ephemeral=True)
+
+@client.tree.command(name="status-turn", description="Show current active turn (read-only)")
+async def status_turn_cmd(interaction: discord.Interaction):
+    state = state_manager.get_state()
+    age = time.time() - state.get("last_updated", 0)
+    hops = state.get("hop_count", 0)
+    timeout = state_manager.TURN_TIMEOUT_SECONDS
+    await interaction.response.send_message(
+        f"🎙️ **Active turn:** `{state['active_turn']}`\n"
+        f"👤 **Set by:** `{state['requester']}`\n"
+        f"⏱️ **Age:** `{age:.1f}s`\n"
+        f"🔄 **Hop count:** `{hops}` / `{state_manager.MAX_BOT_HOPS}`\n"
+        f"⏳ **Expires in:** `{max(0, timeout - age):.0f}s`",
+        ephemeral=True,
+    )
+
+# ── Main ────────────────────────────────────────────────────────────
+if __name__ == "__main__":
+    if not DISCORD_TOKEN:
+        log("ERROR", "DISCORD_BOT_TOKEN not set")
+        exit(1)
+    if not CEREBRAS_API_KEY:
+        log("ERROR", "CEREBRAS_API_KEY not set")
+        exit(1)
+    log("INFO", f"Starting OpenClaw with model {CEREBRAS_MODEL}")
+    client.run(DISCORD_TOKEN)
