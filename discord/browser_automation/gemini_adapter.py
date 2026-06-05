@@ -485,7 +485,15 @@ class GeminiAdapter(ChatAdapter):
                 elements = page.locator(sel)
                 count = await elements.count()
                 if count > 0:
-                    idx = target_index if (0 <= target_index < count) else (count - 1)
+                    if target_index >= 0:
+                        if target_index < count:
+                            idx = target_index
+                        else:
+                            # Target index container hasn't rendered for this selector yet
+                            continue
+                    else:
+                        idx = count - 1
+
                     text = (await elements.nth(idx).inner_text()).strip()
                     if text:
                         return text
@@ -495,7 +503,14 @@ class GeminiAdapter(ChatAdapter):
             # Shadow DOM fallback
             texts = await self._js_get_all_texts(page, sel)
             if texts:
-                idx = target_index if (0 <= target_index < len(texts)) else -1
+                if target_index >= 0:
+                    if target_index < len(texts):
+                        idx = target_index
+                    else:
+                        continue
+                else:
+                    idx = -1
+
                 last = texts[idx].strip()
                 if last:
                     return last
