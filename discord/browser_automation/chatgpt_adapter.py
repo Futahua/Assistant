@@ -132,6 +132,10 @@ class ChatGPTAdapter(ChatAdapter):
         Looks for the chat input *or* the user avatar while confirming
         that no login-page indicators are present.
         """
+        if "auth/login" in page.url or "/login" in page.url or "signin" in page.url:
+            logger.debug("is_authenticated: URL indicates login screen: %s", page.url)
+            return False
+
         logger.info("Checking authentication status …")
         try:
             has_input = await self._has_any_selector(page, "input", timeout=2_000)

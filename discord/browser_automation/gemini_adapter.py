@@ -215,6 +215,10 @@ class GeminiAdapter(ChatAdapter):
         2. A Google-account avatar element (user is signed in).
         3. The *absence* of any sign-in button.
         """
+        if "login" in page.url or "signin" in page.url or "ServiceLogin" in page.url:
+            logger.debug("is_authenticated: URL indicates login screen: %s", page.url)
+            return False
+
         selectors = self.get_selectors()
 
         try:

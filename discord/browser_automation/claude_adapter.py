@@ -110,6 +110,10 @@ class ClaudeAdapter(ChatAdapter):
 
     async def is_authenticated(self, page: Page) -> bool:
         """Return ``True`` when the ProseMirror editor is visible and no login buttons are present."""
+        if "login" in page.url or "signin" in page.url:
+            logger.debug("is_authenticated: URL indicates login screen: %s", page.url)
+            return False
+
         selectors = self.get_selectors()
         try:
             editor = await self._find_first(page, selectors["input"], timeout=5000)
