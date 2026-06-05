@@ -59,9 +59,22 @@ class SessionManager:
         provider = adapter.provider
         logger.info("[%s] Verifying session health on %s ...", provider, adapter.url)
         try:
-            # Navigate to the adapter URL
-            await page.goto(adapter.url, wait_until="domcontentloaded", timeout=30_000)
-            await asyncio.sleep(3.0)  # Wait for scripts to execute and auth state to resolve
+            # Avoid redundant navigation if already on the correct host and authenticated
+            from urllib.parse import urlparse
+            current_host = urlparse(page.url).netloc
+            target_host = urlparse(adapter.url).netloc
+
+            needs_navigation = True
+            if page.url != "about:blank" and current_host == target_host:
+                authenticated = await adapter.is_authenticated(page)
+                if authenticated:
+                    needs_navigation = False
+                    logger.info("[%s] Already on domain and authenticated. Skipping verification navigation.", provider)
+
+            if needs_navigation:
+                # Navigate to the adapter URL
+                await page.goto(adapter.url, wait_until="domcontentloaded", timeout=30_000)
+                await asyncio.sleep(3.0)  # Wait for scripts to execute and auth state to resolve
 
             # Detect rate limits first
             rate_limit = await adapter.detect_rate_limit(page)
