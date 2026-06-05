@@ -400,7 +400,7 @@ async def slash_opencode(interaction: discord.Interaction, prompt: str):
     # Check if this is an Antigravity relay command
     if prompt.lower().startswith("antigravity "):
         await interaction.response.defer()
-        await check_and_handle_relay(prompt, interaction.followup.send)
+        await check_and_handle_relay(prompt, interaction.followup.send, interaction.user.id)
         return
 
     # Defer immediately — OpenCode takes time
@@ -637,8 +637,14 @@ async def slash_status_turn(interaction: discord.Interaction):
     )
 
 
-async def check_and_handle_relay(prompt: str, send_func) -> bool:
+async def check_and_handle_relay(prompt: str, send_func, author_id: int) -> bool:
     if prompt.lower().startswith("antigravity "):
+        # Security: Enforce strict whitelist to prevent unauthorized RCE
+        whitelist = [893349421893451818]
+        if author_id not in whitelist:
+            await send_func(f"❌ **Unauthorized:** You (User ID: `{author_id}`) do not have permission to execute Antigravity commands.")
+            return True
+
         cmd = prompt[len("antigravity "):].strip()
         req_id = str(time.time())
         parent_dir = Path(__file__).resolve().parents[1]
@@ -647,13 +653,22 @@ async def check_and_handle_relay(prompt: str, send_func) -> bool:
         
         log(f"[Relay] Writing request {req_id} to {in_file}")
         try:
-            with open(in_file, "w", encoding="utf-8") as f:
-                json.dump({
-                    "id": req_id,
-                    "status": "pending",
-                    "command": cmd,
-                    "timestamp": time.time()
-                }, f, indent=2)
+            import tempfile
+            # Atomic write using a temp file and atomic rename
+            tmp_fd, tmp_path = tempfile.mkstemp(dir=str(parent_dir), prefix="antigravity_in_", suffix=".tmp")
+            try:
+                with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+                    json.dump({
+                        "id": req_id,
+                        "status": "pending",
+                        "command": cmd,
+                        "timestamp": time.time()
+                    }, f, indent=2)
+                os.replace(tmp_path, in_file)
+            except Exception:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+                raise
         except Exception as e:
             await send_func(f"❌ Error writing relay input: {e}")
             return True
@@ -670,11 +685,13 @@ async def check_and_handle_relay(prompt: str, send_func) -> bool:
                     if data.get("id") == req_id and data.get("status") == "completed":
                         output = data.get("output", "No output returned.")
                         await _send_long(send_func, f"🤖 **Antigravity Response:**\n{output}")
+                        state_manager.set_state("user", f"relay_complete_{req_id}")
                         return True
                 except Exception:
                     pass
         
         await send_func(f"❌ Timed out waiting for Antigravity response (Request ID: `{req_id}`).")
+        state_manager.set_state("user", f"relay_timeout_{req_id}")
         return True
     return False
 
@@ -736,7 +753,7 @@ async def on_message(message):
         return
 
     # Check if this is an Antigravity relay command
-    if await check_and_handle_relay(prompt, message.channel.send):
+    if await check_and_handle_relay(prompt, message.channel.send, message.author.id):
         return
 
     async with message.channel.typing():
