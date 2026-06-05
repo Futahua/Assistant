@@ -542,6 +542,137 @@ async def slash_claude(interaction: discord.Interaction, prompt: str):
     await slash_web_llm(interaction, "claude", prompt)
 
 
+@client.tree.command(name="login", description="Launch manual login flow for a provider")
+@app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
+@app_commands.choices(
+    provider=[
+        app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="chatgpt", value="chatgpt"),
+        app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_login(interaction: discord.Interaction, provider: str):
+    whitelist = [893349421893451818]
+    if interaction.user.id not in whitelist:
+        await interaction.response.send_message("❌ Unauthorized: You do not have permission to log in.", ephemeral=True)
+        return
+        
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager is not running.", ephemeral=True)
+        return
+
+    await interaction.response.send_message(f"⏳ Launching manual login window for **{provider.upper()}**. Please log in on the host machine. You have 5 minutes...", ephemeral=True)
+    
+    async def run_login():
+        success = await browser_mgr.login(provider)
+        if success:
+            await interaction.followup.send(f"✅ Successfully logged in and updated session for **{provider.upper()}**!")
+        else:
+            await interaction.followup.send(f"❌ Login failed or timed out for **{provider.upper()}**.")
+            
+    client.loop.create_task(run_login())
+
+
+@client.tree.command(name="verify", description="Verify browser session health for a provider")
+@app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
+@app_commands.choices(
+    provider=[
+        app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="chatgpt", value="chatgpt"),
+        app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_verify(interaction: discord.Interaction, provider: str):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager is not running.", ephemeral=True)
+        return
+        
+    await interaction.response.defer(ephemeral=True)
+    try:
+        page = await browser_mgr.get_page(provider)
+        adapter = browser_mgr.adapters[provider]
+        success = await browser_mgr.session_manager.verify_session(page, adapter)
+        status = "healthy" if success else "expired/unauthenticated"
+        await interaction.followup.send(f"Session status for **{provider.upper()}**: `{status}`")
+    except Exception as e:
+        await interaction.followup.send(f"Error executing verification: {e}")
+
+
+@client.tree.command(name="new-chat", description="Start a fresh conversation for a provider")
+@app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
+@app_commands.choices(
+    provider=[
+        app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="chatgpt", value="chatgpt"),
+        app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_new_chat(interaction: discord.Interaction, provider: str):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager is not running.", ephemeral=True)
+        return
+        
+    await interaction.response.defer(ephemeral=True)
+    try:
+        page = await browser_mgr.get_page(provider)
+        adapter = browser_mgr.adapters[provider]
+        await adapter.new_conversation(page)
+        await interaction.followup.send(f"Started fresh conversation for **{provider.upper()}**.")
+    except Exception as e:
+        await interaction.followup.send(f"Error starting new conversation: {e}")
+
+
+@client.tree.command(name="invalidate", description="Invalidate/clear browser session for a provider")
+@app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
+@app_commands.choices(
+    provider=[
+        app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="chatgpt", value="chatgpt"),
+        app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_invalidate(interaction: discord.Interaction, provider: str):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager is not running.", ephemeral=True)
+        return
+        
+    await interaction.response.defer(ephemeral=True)
+    try:
+        await browser_mgr.session_manager.invalidate(provider)
+        await interaction.followup.send(f"Session invalidated for **{provider.upper()}**.")
+    except Exception as e:
+        await interaction.followup.send(f"Error invalidating session: {e}")
+
+
+@client.tree.command(name="web-status", description="Show browser session health and rate limit status")
+async def slash_web_status(interaction: discord.Interaction):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager is not running.", ephemeral=True)
+        return
+        
+    health = browser_mgr.session_manager.get_health()
+    rl_status = browser_mgr.rate_limit_tracker.get_status()
+    
+    lines = ["🤖 **Web LLM Browser Automation Status**"]
+    for provider in ["gemini", "chatgpt", "claude"]:
+        p_health = health.get(provider, {})
+        status = p_health.get("status", "unknown")
+        last_ver = p_health.get("last_verified_str", "never")
+        
+        rl = rl_status.get(provider, {})
+        rate_limited = rl.get("rate_limited", False)
+        cooldown = rl.get("remaining_seconds", 0.0)
+        
+        status_emoji = "🟢" if status == "healthy" else ("🟡" if status == "rate_limited" else "🔴")
+        rl_str = f"⚠️ Cooldown: {cooldown:.0f}s" if rate_limited else "✅ Ready"
+        
+        lines.append(
+            f"• **{provider.upper()}**: {status_emoji} `{status}` | Last Verified: `{last_ver}` | Rate Limit: {rl_str}"
+        )
+        
+    await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+
 @client.tree.command(name="status", description="OpenClaw health and session info")
 async def status_cmd(interaction: discord.Interaction):
     uptime = time.time() - start_time

@@ -953,6 +953,63 @@ async def slash_web_llm_session(interaction: discord.Interaction, provider: str,
         await interaction.followup.send(f"Error executing action: {e}")
 
 
+@tree.command(name="login", description="Launch manual login flow for a provider")
+@discord.app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
+@discord.app_commands.choices(
+    provider=[
+        discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
+        discord.app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_login(interaction: discord.Interaction, provider: str):
+    await slash_web_llm_login(interaction, provider)
+
+
+@tree.command(name="verify", description="Verify browser session health for a provider")
+@discord.app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
+@discord.app_commands.choices(
+    provider=[
+        discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
+        discord.app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_verify(interaction: discord.Interaction, provider: str):
+    await slash_web_llm_session(interaction, provider, "verify")
+
+
+@tree.command(name="new-chat", description="Start a fresh conversation for a provider")
+@discord.app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
+@discord.app_commands.choices(
+    provider=[
+        discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
+        discord.app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_new_chat(interaction: discord.Interaction, provider: str):
+    await slash_web_llm_session(interaction, provider, "new-chat")
+
+
+@tree.command(name="invalidate", description="Invalidate/clear browser session for a provider")
+@discord.app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
+@discord.app_commands.choices(
+    provider=[
+        discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
+        discord.app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_invalidate(interaction: discord.Interaction, provider: str):
+    await slash_web_llm_session(interaction, provider, "invalidate")
+
+
+@tree.command(name="web-status", description="Show browser session health and rate limit status")
+async def slash_web_status_alias(interaction: discord.Interaction):
+    await slash_web_llm_status(interaction)
+
+
 @tree.command(name="stop", description="Stop the bot")
 async def slash_stop(interaction: discord.Interaction):
     await interaction.response.send_message("⏳ Stopping bridge...", ephemeral=True)
