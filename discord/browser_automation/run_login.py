@@ -52,9 +52,9 @@ async def main():
     success = await mgr.session_manager.launch_login(browser_instance, provider, adapter)
     
     if success:
-        print(f"\n✅ SUCCESS: Logged in and saved session state for {provider.upper()}!")
+        print(f"\n[SUCCESS] Logged in and saved session state for {provider.upper()}!")
     else:
-        print(f"\n❌ FAILED: Login failed or timed out for {provider.upper()}.")
+        print(f"\n[FAILED] Login failed or timed out for {provider.upper()}.")
         
     await browser_instance.close()
     await playwright_instance.stop()
