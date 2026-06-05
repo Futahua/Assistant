@@ -162,6 +162,12 @@ class BrowserManager:
 
     async def get_page(self, provider: str) -> Page:
         """Get or create the active Page for a provider, applying stealth scripts."""
+        # 1. Recover from disconnected browser
+        if self.browser is not None and not self.browser.is_connected:
+            logger.warning("Browser connection lost. Re-initializing BrowserManager...")
+            await self.stop()
+            await self.start()
+
         if self.browser is None:
             raise RuntimeError("BrowserManager has not been started. Call start() first.")
 
@@ -173,16 +179,35 @@ class BrowserManager:
                 context = await self.session_manager.get_context(self.browser, provider)
                 self.contexts[provider] = context
 
-            page = await context.new_page()
-            await apply_stealth(page)
-            self.pages[provider] = page
-            logger.info("[%s] Opened new page with stealth features", provider)
+            try:
+                page = await context.new_page()
+                await apply_stealth(page)
+                self.pages[provider] = page
+                logger.info("[%s] Opened new page with stealth features", provider)
+            except Exception as e:
+                # 2. Re-initialize and retry once on closed target/context/browser exceptions
+                if "closed" in str(e).lower() or "target" in str(e).lower():
+                    logger.warning("Stale browser or context detected: %s. Re-initializing BrowserManager...", e)
+                    await self.stop()
+                    await self.start()
+                    # Re-get the context and retry
+                    context = self.contexts.get(provider)
+                    if not context:
+                        context = await self.session_manager.get_context(self.browser, provider)
+                        self.contexts[provider] = context
+                    page = await context.new_page()
+                    await apply_stealth(page)
+                    self.pages[provider] = page
+                    logger.info("[%s] Opened new page after re-initialization retry", provider)
+                else:
+                    raise
 
         return self.pages[provider]
 
     async def login(self, provider: str) -> bool:
         """Launch the visible manual login flow for a provider."""
-        if self.browser is None:
+        if self.browser is None or not self.browser.is_connected:
+            await self.stop()
             await self.start()
 
         adapter = self.adapters.get(provider)
@@ -208,7 +233,8 @@ class BrowserManager:
 
     async def verify_sessions(self) -> dict[str, str]:
         """Verify the health of all sessions and return status map."""
-        if self.browser is None:
+        if self.browser is None or not self.browser.is_connected:
+            await self.stop()
             await self.start()
 
         status = {}
