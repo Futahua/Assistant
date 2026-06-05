@@ -192,10 +192,9 @@ class ChatAdapter(ABC):
                 if (!node) return "";
                 
                 if (node.nodeType === Node.TEXT_NODE) {
-                    const parent = node.parentNode;
-                    const parentTag = parent ? parent.parentNode ? parent.parentNode.tagName.toLowerCase() : "" : "";
-                    const selfTag = parent ? parent.tagName.toLowerCase() : "";
-                    if (selfTag === 'code' || selfTag === 'pre' || parentTag === 'pre') {
+                    const parentEl = node.parentElement;
+                    const inCode = parentEl && (parentEl.closest('pre') || parentEl.closest('code'));
+                    if (inCode) {
                         return node.textContent;
                     }
                     return node.textContent.replace(/\\s+/g, ' ');
@@ -310,13 +309,12 @@ class ChatAdapter(ABC):
                         
                     case 'img':
                         const src = node.getAttribute('src');
-                        const alt = node.getAttribute('alt') || "image";
                         if (src) {
                             let fullSrc = src;
                             if (src.startsWith('/')) {
                                 fullSrc = window.location.origin + src;
                             }
-                            return "![" + alt + "](" + fullSrc + ")";
+                            return "\\n" + fullSrc + "\\n";
                         }
                         return "";
                         

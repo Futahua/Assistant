@@ -1513,18 +1513,52 @@ async def _send_long(sink, text):
     if len(text) <= 1900:
         await sink(text)
         return
+        
     parts = []
-    while text:
-        if len(text) <= 1900:
-            parts.append(text)
-            break
-        split_at = text.rfind("\n", 0, 1900)
-        if split_at == -1:
-            split_at = 1900
-        parts.append(text[:split_at])
-        text = text[split_at:].strip()
+    current_part = []
+    current_length = 0
+    in_code_block = False
+    code_block_lang = "html"  # Default fallback
+    
+    lines = []
+    for line in text.split("\n"):
+        if len(line) > 1800:
+            for i in range(0, len(line), 1800):
+                lines.append(line[i:i+1800])
+        else:
+            lines.append(line)
+    for line in lines:
+        if line.strip().startswith("```"):
+            in_code_block = not in_code_block
+            if in_code_block:
+                lang = line.strip()[3:].strip()
+                if lang:
+                    code_block_lang = lang
+
+        # If adding this line exceeds 1900 chars (allocating extra space to close code blocks)
+        extra_space = 10 if in_code_block else 0
+        if current_length + len(line) + 1 + extra_space > 1900:
+            if in_code_block:
+                current_part.append("```")
+            
+            parts.append("\n".join(current_part))
+            
+            # Start the new part
+            current_part = []
+            if in_code_block:
+                current_part.append(f"```{code_block_lang}")
+            current_part.append(line)
+            current_length = sum(len(l) + 1 for l in current_part)
+        else:
+            current_part.append(line)
+            current_length += len(line) + 1
+
+    if current_part:
+        parts.append("\n".join(current_part))
+
     for part in parts:
-        await sink(part)
+        if part.strip():
+            await sink(part)
 
 
 # ---------------------------------------------------------------------------

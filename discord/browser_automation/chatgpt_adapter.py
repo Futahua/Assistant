@@ -98,15 +98,20 @@ class ChatGPTAdapter(ChatAdapter):
     ):
         """Try each selector for *key* and return the first matching locator.
 
-        Returns ``None`` when no selector matches within *timeout* ms.
+        Returns ``None`` when nothing matches within *timeout* ms.
         """
         selectors = self.get_selectors().get(key, [])
         for selector in selectors:
             try:
                 locator = page.locator(selector).first
-                await locator.wait_for(timeout=timeout, state=state)
-                logger.debug("Matched selector for '%s': %s", key, selector)
-                return locator
+                if timeout == 0:
+                    if await locator.is_visible():
+                        logger.debug("Matched selector for '%s' (immediate): %s", key, selector)
+                        return locator
+                else:
+                    await locator.wait_for(timeout=timeout, state=state)
+                    logger.debug("Matched selector for '%s': %s", key, selector)
+                    return locator
             except Exception:  # noqa: BLE001
                 continue
         logger.debug("No selector matched for '%s'", key)
@@ -138,10 +143,10 @@ class ChatGPTAdapter(ChatAdapter):
 
         logger.info("Checking authentication status …")
         try:
-            has_input = await self._has_any_selector(page, "input", timeout=2_000)
-            has_avatar = await self._has_any_selector(page, "avatar", timeout=2_000)
+            has_input = await self._has_any_selector(page, "input", timeout=0)
+            has_avatar = await self._has_any_selector(page, "avatar", timeout=0)
             has_login = await self._has_any_selector(
-                page, "login_indicator", timeout=1_500
+                page, "login_indicator", timeout=0
             )
 
             authenticated = (has_input or has_avatar) and not has_login
@@ -193,7 +198,7 @@ class ChatGPTAdapter(ChatAdapter):
         await random_pause(200, 400)
 
         # 4. Click the send button (or press Enter)
-        send_btn = await self._try_selectors(page, "send_button", timeout=3_000)
+        send_btn = await self._try_selectors(page, "send_button", timeout=500)
         if send_btn is not None:
             try:
                 await human_click(page, send_btn)
@@ -236,7 +241,7 @@ class ChatGPTAdapter(ChatAdapter):
         while time.monotonic() < deadline:
             # Check whether the model is still streaming
             still_streaming = await self._has_any_selector(
-                page, "streaming_indicator", timeout=500
+                page, "streaming_indicator", timeout=0
             )
 
             if not still_streaming:

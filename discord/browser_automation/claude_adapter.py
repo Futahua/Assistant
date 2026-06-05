@@ -72,6 +72,10 @@ class ClaudeAdapter(ChatAdapter):
                 '[href*="/login"]',
                 ".login",
                 'button:has-text("Log in")',
+                'input[id="email"]',
+                'input[placeholder*="email"]',
+                'button:has-text("Continue")',
+                'button:has-text("Try Claude")',
             ],
             "rate_limit": [
                 'div:has-text("usage limit")',

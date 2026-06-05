@@ -118,6 +118,9 @@ class SessionManager:
             await page.goto(adapter.url, wait_until="domcontentloaded", timeout=60_000)
             logger.info("[%s] Please log in manually in the browser window now.", provider)
 
+            # Wait 5 seconds for initial redirects (e.g. /new -> /login) to settle
+            await asyncio.sleep(5.0)
+
             # Poll for up to 5 minutes (300 seconds)
             start_time = time.time()
             timeout_seconds = 300.0
