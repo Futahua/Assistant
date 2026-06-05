@@ -91,14 +91,14 @@ class BrowserManager:
 
         # Try to connect to an existing debugging port first (CDP sharing)
         try:
-            self.browser = await self.playwright.chromium.connect_over_cdp("http://localhost:9222")
-            logger.info("Connected to existing browser instance via CDP on port 9222")
+            self.browser = await self.playwright.chromium.connect_over_cdp("http://localhost:9223")
+            logger.info("Connected to existing browser instance via CDP on port 9223")
             self._is_cdp_client = True
         except Exception:
-            logger.info("No existing browser found on port 9222. Launching new Chromium instance...")
+            logger.info("No existing browser found on port 9223. Launching new Chromium instance...")
             launch_args = list(STEALTH_ARGS)
             if not any(arg.startswith("--remote-debugging-port") for arg in launch_args):
-                launch_args.append("--remote-debugging-port=9222")
+                launch_args.append("--remote-debugging-port=9223")
 
             self.browser = await self.playwright.chromium.launch(
                 headless=self.config.headless,
