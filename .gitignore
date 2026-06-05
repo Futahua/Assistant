@@ -35,15 +35,30 @@ discord/discord-bridge/.env
 discord/discord-openclaw/.env
 hermes-agent/.env
 HermesAI/.env
-HermesAI/auth.json
-HermesAI/gateway_state.json
-HermesAI/kanban.db
-HermesAI/state.db
-HermesAI/state.db-shm
-HermesAI/state.db-wal
-HermesAI/discord_threads.json
-HermesAI/channel_directory.json
-HermesAI/quizlet_raw_prompt.md
+HermesAI/.hermes/.env
+HermesAI/.hermes/auth.json
+HermesAI/.hermes/auth.lock
+HermesAI/.hermes/gateway_state.json
+HermesAI/.hermes/gateway.lock
+HermesAI/.hermes/gateway.pid
+HermesAI/.hermes/kanban.db
+HermesAI/.hermes/state.db
+HermesAI/.hermes/state.db-shm
+HermesAI/.hermes/state.db-wal
+HermesAI/.hermes/discord_threads.json
+HermesAI/.hermes/channel_directory.json
+HermesAI/.hermes/quizlet_raw_prompt.md
+HermesAI/.hermes/provider_models_cache.json
+HermesAI/.hermes/models_dev_cache.json
+HermesAI/.hermes/ollama_cloud_models_cache.json
+HermesAI/.hermes/context_length_cache.yaml
+HermesAI/.hermes/.hermes_history
+HermesAI/.hermes/shared/nous_auth.json
+
+# Discord relay dynamic states
+discord/network_state.json
+discord/antigravity_in.json
+discord/antigravity_out.json
 
 # Logs
 *.log
