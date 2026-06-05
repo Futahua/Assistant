@@ -1106,6 +1106,266 @@ async def on_message(message):
     # Turn-based state machine gate
     if not message.author.bot:
         state_manager.set_state("user", "user")
+        
+        # Intercept and execute text-based slash commands in DMs or channels
+        content_strip = message.content.strip()
+        if content_strip.startswith("/"):
+            parts = content_strip.split()
+            cmd = parts[0].lower()
+            args = parts[1:]
+            
+            # 1. /web-llm-login
+            if cmd == "/web-llm-login":
+                provider = ""
+                for arg in args:
+                    if arg.lower().startswith("provider:"):
+                        provider = arg.split(":", 1)[1].strip().lower()
+                    elif arg.lower() in ["gemini", "chatgpt", "claude"]:
+                        provider = arg.lower()
+                if not provider and args:
+                    provider = args[0].lower()
+                    
+                whitelist = [893349421893451818]
+                if message.author.id not in whitelist:
+                    await message.channel.send("❌ Unauthorized: You do not have permission to log in.")
+                    return
+                if provider not in ["chatgpt", "claude", "gemini"]:
+                    await message.channel.send("❌ Invalid provider. Choose chatgpt, claude, or gemini.")
+                    return
+                    
+                await message.channel.send(f"⏳ Launching manual login window for **{provider.upper()}**. Please log in on the host machine. You have 5 minutes...")
+                
+                async def run_login():
+                    success = await browser_mgr.login(provider)
+                    if success:
+                        await message.channel.send(f"✅ Successfully logged in and updated session for **{provider.upper()}**!")
+                    else:
+                        await message.channel.send(f"❌ Login failed or timed out for **{provider.upper()}**.")
+                client.loop.create_task(run_login())
+                return
+                
+            # 2. /web-llm
+            elif cmd == "/web-llm":
+                provider = "auto"
+                prompt_str = ""
+                if len(args) >= 2:
+                    first_arg = args[0].lower()
+                    if first_arg.startswith("provider:"):
+                        provider = first_arg.split(":", 1)[1].strip()
+                        prompt_str = " ".join(args[1:])
+                    elif first_arg in ["gemini", "chatgpt", "claude", "auto"]:
+                        provider = first_arg
+                        prompt_str = " ".join(args[1:])
+                    else:
+                        prompt_str = " ".join(args)
+                elif args:
+                    prompt_str = " ".join(args)
+                    
+                if prompt_str.startswith("prompt:"):
+                    prompt_str = prompt_str[7:].strip()
+                    
+                if not prompt_str:
+                    await message.channel.send("❌ Prompt cannot be empty.")
+                    return
+                if not browser_mgr:
+                    await message.channel.send("❌ Browser manager is not running.")
+                    return
+                    
+                async with message.channel.typing():
+                    try:
+                        result = await browser_mgr.query(provider, prompt_str)
+                        if result.success:
+                            state_manager.transition_by_response(result.response, "bridge")
+                            await _send_long(message.channel.send, result.response)
+                        else:
+                            msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
+                            if result.screenshot_path:
+                                file = discord.File(result.screenshot_path, filename="error_screenshot.png")
+                                await message.channel.send(content=msg, file=file)
+                            else:
+                                await message.channel.send(msg)
+                    except Exception as e:
+                        await message.channel.send(f"❌ Error: {e}")
+                return
+                
+            # 3. /web-llm-status
+            elif cmd == "/web-llm-status":
+                if not browser_mgr:
+                    await message.channel.send("❌ Browser manager is not running.")
+                    return
+                health = browser_mgr.session_manager.get_health()
+                rl_status = browser_mgr.rate_limit_tracker.get_status()
+                lines = ["🤖 **Web LLM Browser Automation Status**"]
+                for p in ["gemini", "chatgpt", "claude"]:
+                    p_health = health.get(p, {})
+                    status = p_health.get("status", "unknown")
+                    last_ver = p_health.get("last_verified_str", "never")
+                    rl = rl_status.get(p, {})
+                    rate_limited = rl.get("rate_limited", False)
+                    cooldown = rl.get("remaining_seconds", 0.0)
+                    status_emoji = "🟢" if status == "healthy" else ("🟡" if status == "rate_limited" else "🔴")
+                    rl_str = f"⚠️ Cooldown: {cooldown:.0f}s" if rate_limited else "✅ Ready"
+                    lines.append(f"• **{p.upper()}**: {status_emoji} `{status}` | Last Verified: `{last_ver}` | Rate Limit: {rl_str}")
+                await message.channel.send("\n".join(lines))
+                return
+                
+            # 4. /web-llm-session
+            elif cmd == "/web-llm-session":
+                provider = "gemini"
+                action = "verify"
+                for arg in args:
+                    arg_l = arg.lower()
+                    if arg_l.startswith("provider:"):
+                        provider = arg_l.split(":", 1)[1].strip()
+                    elif arg_l.startswith("action:"):
+                        action = arg_l.split(":", 1)[1].strip()
+                    elif arg_l in ["gemini", "chatgpt", "claude"]:
+                        provider = arg_l
+                    elif arg_l in ["verify", "invalidate", "new-chat"]:
+                        action = arg_l
+                if not browser_mgr:
+                    await message.channel.send("❌ Browser manager is not running.")
+                    return
+                try:
+                    if action == "verify":
+                        page = await browser_mgr.get_page(provider)
+                        adapter = browser_mgr.adapters[provider]
+                        success = await browser_mgr.session_manager.verify_session(page, adapter)
+                        status = "healthy" if success else "expired/unauthenticated"
+                        await message.channel.send(f"Session status for **{provider.upper()}**: `{status}`")
+                    elif action == "invalidate":
+                        await browser_mgr.session_manager.invalidate(provider)
+                        await message.channel.send(f"Session invalidated for **{provider.upper()}**.")
+                    elif action == "new-chat":
+                        page = await browser_mgr.get_page(provider)
+                        adapter = browser_mgr.adapters[provider]
+                        await adapter.new_conversation(page)
+                        await message.channel.send(f"Started fresh conversation for **{provider.upper()}**.")
+                except Exception as e:
+                    await message.channel.send(f"Error executing action: {e}")
+                return
+                
+            # 5. /opencode
+            elif cmd == "/opencode":
+                prompt_str = " ".join(args)
+                if not prompt_str:
+                    await message.channel.send("❌ Prompt cannot be empty.")
+                    return
+                async with message.channel.typing():
+                    async def send_fn(text):
+                        state_manager.transition_by_response(text, "bridge")
+                        await message.channel.send(text)
+                    await _process_prompt_with_fallback(send_fn, prompt_str, str(message.author), "msg")
+                return
+                
+            # 6. /status
+            elif cmd == "/status":
+                uptime = time.time() - _START_TIME
+                hours, rem = divmod(int(uptime), 3600)
+                mins, secs = divmod(rem, 60)
+                sid = load_persistent_session()
+                server_ok = "unknown"
+                try:
+                    req = urllib.request.Request(f"{OPENSERVER_URL}/session", method="GET")
+                    if SERVER_PASS:
+                        auth = base64.b64encode(f"opencode:{SERVER_PASS}".encode()).decode()
+                        req.add_header("Authorization", f"Basic {auth}")
+                    urllib.request.urlopen(req, timeout=5)
+                    server_ok = "online"
+                except Exception:
+                    server_ok = "unreachable"
+                msg_text = (
+                    f"**RoketPunchaBluu**\n"
+                    f"Uptime: {hours}h {mins:02d}m {secs:02d}s\n"
+                    f"Session: {sid or 'none'}\n"
+                    f"Reused: {_REUSED_SESSION_COUNT} times\n"
+                    f"OpenCode server: {server_ok}\n"
+                    f"Channel: {CHANNEL_ID or 'all'}"
+                )
+                await message.channel.send(msg_text)
+                return
+                
+            # 7. /session
+            elif cmd == "/session":
+                action = "status"
+                if args:
+                    action = args[0].lower()
+                    if action.startswith("action:"):
+                        action = action.split(":", 1)[1].strip()
+                if action == "new":
+                    sid = await asyncio.to_thread(create_session)
+                    save_persistent_session(sid)
+                    global _SYSTEM_CONTEXT
+                    _SYSTEM_CONTEXT = None
+                    await message.channel.send(f"🔄 Started a fresh session: `{sid[:16]}...`")
+                elif action == "status":
+                    sid = load_persistent_session()
+                    if sid:
+                        await message.channel.send(f"Current session: `{sid[:16]}...`")
+                    else:
+                        await message.channel.send("No active session.")
+                elif action == "show":
+                    sid = load_persistent_session()
+                    if not sid:
+                        await message.channel.send("No active session.")
+                        return
+                    try:
+                        msgs = await asyncio.to_thread(get_messages, sid)
+                        if not msgs:
+                            await message.channel.send("Session is empty.")
+                            return
+                        text = f"Session `{sid[:16]}...` — message log:\n"
+                        for m in msgs[-8:]:
+                            role = m.get("role", "?")
+                            content = m.get("content", "")
+                            text += f"\n**{role}:** {content[:200]}"
+                        await message.channel.send(text[:1900])
+                    except Exception as e:
+                        await message.channel.send(f"Error: {e}")
+                else:
+                    await message.channel.send("Use `/session new` to reset or `/session status` to check.")
+                return
+                
+            # 8. /reset-turn
+            elif cmd == "/reset-turn":
+                state_manager.set_state("user", str(message.author))
+                await message.channel.send("🔄 The Discord bot network active turn has been reset to **user**.")
+                return
+                
+            # 9. /status-turn
+            elif cmd == "/status-turn":
+                state = state_manager.get_state()
+                age = time.time() - state.get("last_updated", 0)
+                hops = state.get("hop_count", 0)
+                timeout = state_manager.TURN_TIMEOUT_SECONDS
+                await message.channel.send(
+                    f"🎙️ **Active turn:** `{state['active_turn']}`\n"
+                    f"👤 **Set by:** `{state['requester']}`\n"
+                    f"⏱️ **Age:** `{age:.1f}s`\n"
+                    f"🔄 **Hop count:** `{hops}` / `{state_manager.MAX_BOT_HOPS}`\n"
+                    f"⏳ **Expires in:** `{max(0, timeout - age):.0f}s`"
+                )
+                return
+                
+            # 10. /help
+            elif cmd == "/help":
+                help_text = (
+                    "**Available text commands in DMs:**\n"
+                    "`/opencode <prompt>` — Send a prompt to OpenCode\n"
+                    "`/status` — Check bridge and server health\n"
+                    "`/session new` — Reset conversation (fresh session)\n"
+                    "`/session status` — Show current session ID\n"
+                    "`/session show` — Show recent message history\n"
+                    "`/web-llm <provider> <prompt>` — Query an LLM web UI via browser automation\n"
+                    "`/web-llm-status` — Show web LLM session health and rate limits\n"
+                    "`/web-llm-login <provider>` — Launch manual login flow for a provider\n"
+                    "`/web-llm-session <provider> <action>` — Manage browser sessions (verify, invalidate, new-chat)\n"
+                    "`/reset-turn` — Force-reset the turn state\n"
+                    "`/status-turn` — Show current turn state\n"
+                    "`/help` — Show this message"
+                )
+                await message.channel.send(help_text)
+                return
     else:
         if not state_manager.check_turn("bridge"):
             return
