@@ -51,7 +51,7 @@ $BotsConfig = @{
     'Bridge'   = @{
         Name    = 'RoketPunchaBluu (Bridge)'
         Pattern = 'discord-bridge\\main\.py'
-        CmdLine = "`"$VENV`" -u `"$BRIDGE_DIR\main.py`""
+        CmdLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$BRIDGE_DIR\start-bridge.ps1`""
         WorkDir = $BRIDGE_DIR
     }
     'OpenClaw' = @{
@@ -107,13 +107,20 @@ function Stop-Bot {
 if ($Stop) {
     if ($Bot -eq 'All') {
         Write-Output '=== Stopping all bots ==='
-        foreach ($key in 'Gateway', 'Bridge', 'OpenClaw') {
+        # Stop Bridge and OpenCode server
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$BRIDGE_DIR\stop-bridge.ps1" | Out-Null
+        # Stop other bots
+        foreach ($key in 'Gateway', 'OpenClaw') {
             $b = $BotsConfig[$key]
             Stop-Bot $b.Name $b.Pattern
         }
     } else {
-        $b = $BotsConfig[$Bot]
-        Stop-Bot $b.Name $b.Pattern
+        if ($Bot -eq 'Bridge') {
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$BRIDGE_DIR\stop-bridge.ps1" | Out-Null
+        } else {
+            $b = $BotsConfig[$Bot]
+            Stop-Bot $b.Name $b.Pattern
+        }
     }
     Write-Output 'Done.'
     return
@@ -124,7 +131,10 @@ if ($Stop) {
 # ---------------------------------------------------------------------------
 if ($Bot -eq 'All') {
     Write-Output '=== Stopping all bots ==='
-    foreach ($key in 'Gateway', 'Bridge', 'OpenClaw') {
+    # Stop Bridge and OpenCode server
+    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$BRIDGE_DIR\stop-bridge.ps1" | Out-Null
+    # Stop other bots
+    foreach ($key in 'Gateway', 'OpenClaw') {
         $b = $BotsConfig[$key]
         Stop-Bot $b.Name $b.Pattern
     }
@@ -136,7 +146,7 @@ if ($Bot -eq 'All') {
     Start-Bot $g.Name $g.CmdLine $g.WorkDir
     Start-Sleep -Seconds 2
 
-    # Start Bridge
+    # Start Bridge (spawns both OpenCode server and Bridge bot)
     $r = $BotsConfig['Bridge']
     Start-Bot $r.Name $r.CmdLine $r.WorkDir
     Start-Sleep -Seconds 1
@@ -148,7 +158,11 @@ if ($Bot -eq 'All') {
 } else {
     $b = $BotsConfig[$Bot]
     Write-Output "=== Restarting $($b.Name) ==="
-    Stop-Bot $b.Name $b.Pattern
+    if ($Bot -eq 'Bridge') {
+        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$BRIDGE_DIR\stop-bridge.ps1" | Out-Null
+    } else {
+        Stop-Bot $b.Name $b.Pattern
+    }
     Start-Sleep -Seconds 1
     Start-Bot $b.Name $b.CmdLine $b.WorkDir
     Start-Sleep -Seconds 2

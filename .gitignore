@@ -67,7 +67,17 @@ discord/discord-openclaw/openclaw.log
 discord/state_manager.log
 discord/discord-bridge/start_err.log
 discord/discord-bridge/start_out.log
+discord/discord-bridge/logs/
+**/*.pid
 
 # Temporary / OS files
 .DS_Store
 Thumbs.db
+
+discord/browser_automation/profiles/*
+
+discord/browser_automation/sessions/*.json
+
+discord/browser_automation/screenshots/*.png
+
+discord/browser_automation/session_health.json

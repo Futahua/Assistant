@@ -22,8 +22,10 @@ $LogDir     = Join-Path $ScriptRoot "logs"
 # Ensure log directory exists
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
 
-$ServerLog   = Join-Path $LogDir "opencode-server_$DateTag.log"
-$BridgeLog   = Join-Path $LogDir "bridge_$DateTag.log"
+$ServerOutLog = Join-Path $LogDir "opencode-server-out_$DateTag.log"
+$ServerErrLog = Join-Path $LogDir "opencode-server-err_$DateTag.log"
+$BridgeOutLog = Join-Path $LogDir "bridge-out_$DateTag.log"
+$BridgeErrLog = Join-Path $LogDir "bridge-err_$DateTag.log"
 $ServerPidFile = Join-Path $LogDir "opencode-server.pid"
 $BridgePidFile = Join-Path $LogDir "bridge.pid"
 
@@ -75,16 +77,16 @@ $serverProcess = Start-Process -FilePath $NativeExe `
     -ArgumentList "serve", "--port", "4099" `
     -WindowStyle Hidden `
     -PassThru `
-    -RedirectStandardOutput $ServerLog `
-    -RedirectStandardError $ServerLog
+    -RedirectStandardOutput $ServerOutLog `
+    -RedirectStandardError $ServerErrLog
 
 $serverProcess.Id | Out-File -FilePath $ServerPidFile -Force
-Write-Output "  -> PID: $($serverProcess.Id)  (log: $ServerLog)"
+Write-Output "  -> PID: $($serverProcess.Id)  (log: $ServerOutLog)"
 
 # Wait for server to be ready (poll up to 30s)
 Write-Output "  -> Waiting for server to accept connections..."
 $serverReady = $false
-$sessionUrl = "http://localhost:4099/session"
+$sessionUrl = "http://127.0.0.1:4099/session"
 $authHeader = "Basic $([Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("opencode:$ServerPass")))"
 $headers = @{ "Authorization" = $authHeader; "Content-Type" = "application/json" }
 $body    = "{`"model`":`"$Model`"}"
@@ -103,25 +105,25 @@ for ($i = 0; $i -lt 30; $i++) {
 }
 
 if (-not $serverReady) {
-    Write-Error "ERROR: OpenCode server failed to start within 30s. Check $ServerLog"
+    Write-Error "ERROR: OpenCode server failed to start within 30s. Check $ServerErrLog"
     exit 1
 }
 
 # ----- 3. Discord bridge -----
 Write-Output "`n[3/3] Starting Discord bridge..."
 $bridgeProcess = Start-Process -FilePath $BridgePython `
-    -ArgumentList "-u", $BridgeMain `
+    -ArgumentList "-u", "`"$BridgeMain`"" `
     -WorkingDirectory $ScriptRoot `
     -WindowStyle Hidden `
     -PassThru `
-    -RedirectStandardOutput $BridgeLog `
-    -RedirectStandardError $BridgeLog
+    -RedirectStandardOutput $BridgeOutLog `
+    -RedirectStandardError $BridgeErrLog
 
 $bridgeProcess.Id | Out-File -FilePath $BridgePidFile -Force
-Write-Output "  -> PID: $($bridgeProcess.Id)  (log: $BridgeLog)"
+Write-Output "  -> PID: $($bridgeProcess.Id)  (log: $BridgeOutLog)"
 
 Write-Output "`n=== Stack started successfully ==="
 Write-Output "Server PID: $($serverProcess.Id) | Bridge PID: $($bridgeProcess.Id)"
-Write-Output "Server log: $ServerLog"
-Write-Output "Bridge log: $BridgeLog"
+Write-Output "Server log: $ServerOutLog / $ServerErrLog"
+Write-Output "Bridge log: $BridgeOutLog / $BridgeErrLog"
 Write-Output "To stop manually: .\stop-bridge.ps1"

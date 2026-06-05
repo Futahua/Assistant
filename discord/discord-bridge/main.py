@@ -10,8 +10,16 @@ import discord
 from dotenv import load_dotenv
 from pathlib import Path
 
-sys.path.append(str(Path(__file__).resolve().parents[1]))
+# Add parents to path so we can import sibling directories (like browser_automation) and state_manager
+_SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.append(str(_SCRIPT_DIR))
+sys.path.append(str(_SCRIPT_DIR.parent))
+sys.path.append(str(_SCRIPT_DIR.parent.parent))
+
 import state_manager
+from browser_automation.browser_manager import BrowserManager
+from browser_automation.config import BrowserConfig
+
 
 load_dotenv(override=True)
 
@@ -54,6 +62,7 @@ RELAY_RETRY_BACKOFF = [0.5, 1, 2, 3, 5]  # seconds to wait between re-submit att
 # Im Minkook#3981 Hermes gateway bot ID — respond when it talks so the bots converse
 IM_MINKOOK_ID = 1497085263288074350
 _last_response_time = 0  # cooldown to prevent tight loops
+browser_mgr: BrowserManager | None = None
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SESSION_FILE = os.path.join(SCRIPT_DIR, ".session_id")
 _REUSED_SESSION_COUNT = 0
@@ -224,6 +233,7 @@ def inject_context(prompt):
         "  * CRITICAL: When referencing or pinging another bot, you must ALWAYS use the exact angle-bracket numeric syntax `<@ID>` (e.g. `<@1497085263288074350>` to speak to Im Minkook or `<@1512128614777360454>` to speak to FASHION). Never use literal text names like `@Im Minkook`, `@FASHION`, `Minkook`, or `Fashion` to talk to them, or the turn state machine will fail to hand off the turn.\n"
         "- **Mention Requester:** Address the requester directly using their mention tag.\n"
         "- **No Meta-Reporting:** Do not write status updates or report intermediate bot actions to the user. Just output the code execution result.\n"
+        "- **Self-Healing & Web Automation Fallbacks:** You have a browser automation fallback system. If local OpenCode execution fails or you encounter API rate limits, you can route queries through a real browser instance (ChatGPT, Claude, Gemini). You can proactively force web routing or delegate to peer bots using prefixes like `web:`, `browse:`, `gemini:`, `chatgpt:`, or `claude:` to heal/continue the task.\n"
         "- **Halt:** Stop writing after posting the result and wait for the next input.\n\n"
     )
     if not ctx:
@@ -315,12 +325,61 @@ def extract_assistant_text(messages):
 
 
 # ---------------------------------------------------------------------------
-# Discord events
-# ---------------------------------------------------------------------------
-
-# ---------------------------------------------------------------------------
 # Shared prompt processing — used by both message events and slash commands
 # ---------------------------------------------------------------------------
+
+
+async def _process_web_llm(sink, provider: str, prompt: str):
+    if not browser_mgr:
+        await sink("❌ Browser automation manager is not running.")
+        return
+    try:
+        result = await browser_mgr.query(provider, prompt)
+        if result.success:
+            await _send_long(sink, result.response)
+        else:
+            msg = f"❌ Browser automation query failed via {result.provider}: {result.error}"
+            await sink(msg)
+    except Exception as e:
+        log(f"Web LLM process error: {e}")
+        await sink(f"❌ Browser automation error: {e}")
+
+
+async def _process_prompt_with_fallback(sink, prompt: str, user_label: str, log_prefix: str):
+    use_web_llm = False
+    target_provider = "auto"
+    
+    if prompt.lower().startswith("web:"):
+        use_web_llm = True
+        prompt = prompt[4:].strip()
+    elif prompt.lower().startswith("browse:"):
+        use_web_llm = True
+        prompt = prompt[7:].strip()
+    elif prompt.lower().startswith("chatgpt:"):
+        use_web_llm = True
+        target_provider = "chatgpt"
+        prompt = prompt[8:].strip()
+    elif prompt.lower().startswith("claude:"):
+        use_web_llm = True
+        target_provider = "claude"
+        prompt = prompt[7:].strip()
+    elif prompt.lower().startswith("gemini:"):
+        use_web_llm = True
+        target_provider = "gemini"
+        prompt = prompt[7:].strip()
+        
+    if use_web_llm:
+        await _process_web_llm(sink, target_provider, prompt)
+    else:
+        try:
+            # Check if OpenCode is reachable by attempting to use it.
+            # We wrap _process_prompt and catch exceptions to trigger fallback.
+            await _process_prompt(sink, prompt, user_label, log_prefix)
+        except Exception as e:
+            log(f"[{log_prefix}] OpenCode failed: {e}. Falling back to browser...")
+            await sink("⚠️ Local OpenCode server failed/offline. Falling back to browser automation...")
+            await _process_web_llm(sink, "auto", prompt)
+
 
 
 async def _process_prompt(sink, prompt: str, user_label: str, log_prefix: str):
@@ -457,7 +516,7 @@ async def slash_opencode(interaction: discord.Interaction, prompt: str):
         await interaction.followup.send(text)
 
     try:
-        await _process_prompt(followup, prompt, str(interaction.user), "slash")
+        await _process_prompt_with_fallback(followup, prompt, str(interaction.user), "slash")
     except Exception as e:
         log(f"Slash handler error: {e}")
         try:
@@ -719,6 +778,10 @@ async def slash_help(interaction: discord.Interaction):
         "`/session show` — Show recent message history\n"
         "`/bridge-model` — Switch Bridge model presets\n"
         "`/antigravity-model` — Switch Antigravity model via relay\n"
+        "`/web-llm <provider> <prompt>` — Query an LLM web UI via browser automation\n"
+        "`/web-llm-status` — Show web LLM session health and rate limits\n"
+        "`/web-llm-login <provider>` — Launch manual login flow for a provider\n"
+        "`/web-llm-session <provider> <action>` — Manage browser sessions (verify, invalidate, new-chat)\n"
         "`/reset-turn` — Force-reset the turn state\n"
         "`/status-turn` — Show current turn state\n"
         "`/stop` — Stop the bot\n"
@@ -728,10 +791,160 @@ async def slash_help(interaction: discord.Interaction):
     await interaction.response.send_message(help_text, ephemeral=True)
 
 
+@tree.command(name="web-llm", description="Query an LLM web UI via browser automation")
+@discord.app_commands.describe(
+    provider="Choice of provider: chatgpt, claude, gemini, or auto",
+    prompt="Prompt to send to the LLM"
+)
+@discord.app_commands.choices(
+    provider=[
+        discord.app_commands.Choice(name="auto", value="auto"),
+        discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
+        discord.app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt: str):
+    if not state_manager.check_turn("bridge"):
+        await interaction.response.send_message(
+            "⏳ Another bot is currently processing. Please wait or use `/reset-turn`.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer()
+    log(f"Slash /web-llm from {interaction.user} (provider={provider}): \"{prompt[:100]}\"")
+    
+    if not browser_mgr:
+        await interaction.followup.send("❌ Browser manager is not running.")
+        return
+        
+    try:
+        result = await browser_mgr.query(provider, prompt)
+        if result.success:
+            state_manager.transition_by_response(result.response, "bridge")
+            await _send_long(interaction.followup.send, result.response)
+        else:
+            msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
+            if result.screenshot_path:
+                file = discord.File(result.screenshot_path, filename="error_screenshot.png")
+                await interaction.followup.send(content=msg, file=file)
+            else:
+                await interaction.followup.send(msg)
+    except Exception as e:
+        log(f"Web LLM handler error: {e}")
+        await interaction.followup.send(f"❌ Error: {e}")
+
+
+@tree.command(name="web-llm-status", description="Show session health and rate limit status")
+async def slash_web_llm_status(interaction: discord.Interaction):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager is not running.", ephemeral=True)
+        return
+        
+    health = browser_mgr.session_manager.get_health()
+    rl_status = browser_mgr.rate_limit_tracker.get_status()
+    
+    lines = ["🤖 **Web LLM Browser Automation Status**"]
+    for provider in ["gemini", "chatgpt", "claude"]:
+        p_health = health.get(provider, {})
+        status = p_health.get("status", "unknown")
+        last_ver = p_health.get("last_verified_str", "never")
+        
+        rl = rl_status.get(provider, {})
+        rate_limited = rl.get("rate_limited", False)
+        cooldown = rl.get("remaining_seconds", 0.0)
+        
+        status_emoji = "🟢" if status == "healthy" else ("🟡" if status == "rate_limited" else "🔴")
+        rl_str = f"⚠️ Cooldown: {cooldown:.0f}s" if rate_limited else "✅ Ready"
+        
+        lines.append(
+            f"• **{provider.upper()}**: {status_emoji} `{status}` | Last Verified: `{last_ver}` | Rate Limit: {rl_str}"
+        )
+        
+    await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+
+@tree.command(name="web-llm-login", description="Launch manual login flow for a provider")
+@discord.app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
+@discord.app_commands.choices(
+    provider=[
+        discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
+        discord.app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_web_llm_login(interaction: discord.Interaction, provider: str):
+    whitelist = [893349421893451818]
+    if interaction.user.id not in whitelist:
+        await interaction.response.send_message("❌ Unauthorized: You do not have permission to log in.", ephemeral=True)
+        return
+        
+    await interaction.response.send_message(f"⏳ Launching manual login window for **{provider.upper()}**. Please log in on the host machine. You have 5 minutes...", ephemeral=True)
+    
+    async def run_login():
+        success = await browser_mgr.login(provider)
+        if success:
+            await interaction.followup.send(f"✅ Successfully logged in and updated session for **{provider.upper()}**!")
+        else:
+            await interaction.followup.send(f"❌ Login failed or timed out for **{provider.upper()}**.")
+            
+    client.loop.create_task(run_login())
+
+
+@tree.command(name="web-llm-session", description="Manage browser automation sessions")
+@discord.app_commands.describe(
+    provider="Choice of provider: chatgpt, claude, or gemini",
+    action="Action: verify, invalidate, new-chat"
+)
+@discord.app_commands.choices(
+    provider=[
+        discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
+        discord.app_commands.Choice(name="claude", value="claude"),
+    ],
+    action=[
+        discord.app_commands.Choice(name="verify", value="verify"),
+        discord.app_commands.Choice(name="invalidate", value="invalidate"),
+        discord.app_commands.Choice(name="new-chat", value="new-chat"),
+    ]
+)
+async def slash_web_llm_session(interaction: discord.Interaction, provider: str, action: str):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager is not running.", ephemeral=True)
+        return
+        
+    await interaction.response.defer(ephemeral=True)
+    
+    try:
+        if action == "verify":
+            page = await browser_mgr.get_page(provider)
+            adapter = browser_mgr.adapters[provider]
+            success = await browser_mgr.session_manager.verify_session(page, adapter)
+            status = "healthy" if success else "expired/unauthenticated"
+            await interaction.followup.send(f"Session status for **{provider.upper()}**: `{status}`")
+        elif action == "invalidate":
+            await browser_mgr.session_manager.invalidate(provider)
+            await interaction.followup.send(f"Session invalidated for **{provider.upper()}**.")
+        elif action == "new-chat":
+            page = await browser_mgr.get_page(provider)
+            adapter = browser_mgr.adapters[provider]
+            await adapter.new_conversation(page)
+            await interaction.followup.send(f"Started fresh conversation for **{provider.upper()}**.")
+    except Exception as e:
+        await interaction.followup.send(f"Error executing action: {e}")
+
+
 @tree.command(name="stop", description="Stop the bot")
 async def slash_stop(interaction: discord.Interaction):
     await interaction.response.send_message("⏳ Stopping bridge...", ephemeral=True)
     log(f"STOP requested by {interaction.user}")
+    if browser_mgr:
+        try:
+            await browser_mgr.stop()
+            log("BrowserManager stopped")
+        except Exception as e:
+            log(f"Error stopping BrowserManager: {e}")
     # Small delay so the response sends before we die
     await asyncio.sleep(1)
     sys.exit(0)
@@ -955,7 +1168,7 @@ async def on_message(message):
             await message.channel.send(final_text)
         try:
             _last_response_time = time.time()
-            await _process_prompt(send, prompt, str(message.author), "msg")
+            await _process_prompt_with_fallback(send, prompt, str(message.author), "msg")
         except Exception as e:
             log(f"  -> msg handler error: {e}")
             await message.channel.send(f"Error: {e}")
@@ -1028,7 +1241,7 @@ async def watch_hermes_prompts():
                             state_manager.transition_by_response(text, "bridge")
                             await channel.send(text)
                         try:
-                            await _process_prompt(send_to_channel, prompt, "Hermes", "hermes")
+                            await _process_prompt_with_fallback(send_to_channel, prompt, "Hermes", "hermes")
                         except Exception as e:
                             log(f"[Hermes watcher] Error: {e}")
                             await channel.send(f"Error: {e}")
@@ -1066,6 +1279,24 @@ async def on_ready():
     # Start the Hermes watcher task (runs in background listening for file prompts)
     client.loop.create_task(watch_hermes_prompts())
     log(f"Hermes prompt watcher started")
+
+    # Start BrowserManager in background
+    global browser_mgr
+    try:
+        cfg = BrowserConfig.load_from_env()
+        cfg.ensure_dirs()
+        browser_mgr = BrowserManager(cfg)
+        log("Initializing BrowserManager (Playwright)...")
+        async def start_mgr():
+            try:
+                await browser_mgr.start()
+                log("BrowserManager started successfully (Playwright online)")
+            except Exception as e:
+                log(f"Failed to start BrowserManager in task: {e}")
+        client.loop.create_task(start_mgr())
+    except Exception as err:
+        log(f"Failed to initialize BrowserManager: {err}")
+
 
 
 if __name__ == "__main__":

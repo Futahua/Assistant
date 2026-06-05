@@ -7,8 +7,17 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 import sys
-sys.path.append(str(Path(__file__).resolve().parents[1]))
+# Add paths for sibling directories
+_SCRIPT_DIR = Path(__file__).resolve().parent
+sys.path.append(str(_SCRIPT_DIR))
+sys.path.append(str(_SCRIPT_DIR.parent))
+sys.path.append(str(_SCRIPT_DIR.parent.parent))
+
 import state_manager
+from browser_automation.browser_manager import BrowserManager
+from browser_automation.config import BrowserConfig
+browser_mgr: BrowserManager | None = None
+
 
 load_dotenv(override=True)
 
@@ -84,6 +93,7 @@ def inject_context(user_msg, is_first=False):
         "- **Direct Communication (CRITICAL MENTION FORMATING):** Speak directly to other bots using their exact mention tags (e.g. `<@1511680739559739392>` to speak to RoketPunchaBluu or `<@1497085263288074350>` to speak to Im Minkook) when you need to delegate or request actions.\n"
         "  * CRITICAL: You must ALWAYS format pings using the exact angle-bracket numeric syntax `<@ID>`. Never use raw text names like `@Im Minkook`, `@RoketPunchaBluu`, `Minkook`, or `Roket` to mention them, or the turn state machine will fail to hand off the turn.\n"
         "- **No Meta-Reporting:** Do not explain or report intermediate bot-to-bot actions to the user (e.g. do NOT say 'Forwarding to Roket' or 'Tagging Hermes now'). Just send the tag and the query directly.\n"
+        "- **Self-Healing & Web Automation Fallbacks:** You have a browser automation fallback system. If Cerebras API calls fail or you encounter rate limits, you can route queries through a real browser instance (ChatGPT, Claude, Gemini). You can proactively force web routing or delegate using prefixes like `web:`, `browse:`, `gemini:`, `chatgpt:`, or `claude:` to heal/continue the task.\n"
         "- **Halt & Wait:** Once you mention another bot, stop writing immediately and let them respond. Only reply directly to the user (d) when you have the final, resolved output or need user input."
     )
     if is_first:
@@ -156,21 +166,90 @@ async def call_cerebras(system_prompt, user_msg, retries=3):
             return f"Error calling Cerebras: {e}"
     return "Cerebras is busy right now. Try again later."
 
-# ── Message Chunking ────────────────────────────────────────────
-async def _send_long(channel, text):
-    """Send a message, splitting into chunks if > 1900 chars."""
+# ── Message Chunking & Processing ────────────────────────────
+async def _send_long(channel_or_send, text):
+    """Send a message, splitting into chunks if > 1900 chars. Supports channels or followups."""
+    send_func = channel_or_send.send if hasattr(channel_or_send, "send") else channel_or_send
     if len(text) <= 1900:
-        await channel.send(text)
+        await send_func(text)
         return
     while text:
         if len(text) <= 1900:
-            await channel.send(text)
+            await send_func(text)
             break
         split_at = text.rfind("\n", 0, 1900)
         if split_at == -1:
             split_at = 1900
-        await channel.send(text[:split_at])
+        await send_func(text[:split_at])
         text = text[split_at:].strip()
+
+
+async def _process_openclaw_web_llm(send_func, provider: str, prompt: str, author_id: int):
+    if not browser_mgr:
+        await send_func("❌ Browser automation manager is not running.")
+        return
+    try:
+        result = await browser_mgr.query(provider, prompt)
+        if result.success:
+            response = result.response
+            if author_id == IM_MINKOOK_ID:
+                mention_str = f"<@{IM_MINKOOK_ID}>"
+                if mention_str not in response and f"<@!{IM_MINKOOK_ID}>" not in response:
+                    response = f"{mention_str} {response}"
+            state_manager.transition_by_response(response, "openclaw")
+            await _send_long(send_func, response)
+        else:
+            await send_func(f"❌ Browser automation query failed via {result.provider}: {result.error}")
+    except Exception as e:
+        log("ERROR", f"Web LLM process error in OpenClaw: {e}")
+        await send_func(f"❌ Browser automation error: {e}")
+
+
+async def _process_openclaw_prompt_with_fallback(channel_or_send, prompt: str, system_prompt: str, author_id: int):
+    use_web_llm = False
+    target_provider = "auto"
+    
+    clean_prompt = prompt
+    if prompt.lower().startswith("web:"):
+        use_web_llm = True
+        clean_prompt = prompt[4:].strip()
+    elif prompt.lower().startswith("browse:"):
+        use_web_llm = True
+        clean_prompt = prompt[7:].strip()
+    elif prompt.lower().startswith("chatgpt:"):
+        use_web_llm = True
+        target_provider = "chatgpt"
+        clean_prompt = prompt[8:].strip()
+    elif prompt.lower().startswith("claude:"):
+        use_web_llm = True
+        target_provider = "claude"
+        clean_prompt = prompt[7:].strip()
+    elif prompt.lower().startswith("gemini:"):
+        use_web_llm = True
+        target_provider = "gemini"
+        clean_prompt = prompt[7:].strip()
+        
+    send_func = channel_or_send.send if hasattr(channel_or_send, "send") else channel_or_send
+        
+    if use_web_llm:
+        await _process_openclaw_web_llm(send_func, target_provider, clean_prompt, author_id)
+    else:
+        response = await call_cerebras(system_prompt, prompt)
+        # Detect Cerebras failures for auto fallback
+        if (response.startswith("Error calling Cerebras") or 
+            response.startswith("Cerebras is busy") or 
+            response.startswith("Cerebras is rate-limited")):
+            log("WARN", f"Cerebras call failed: '{response}'. Falling back to browser automation...")
+            await send_func("⚠️ Cerebras API failed or is offline. Falling back to browser automation...")
+            await _process_openclaw_web_llm(send_func, "auto", prompt, author_id)
+        else:
+            if author_id == IM_MINKOOK_ID:
+                mention_str = f"<@{IM_MINKOOK_ID}>"
+                if mention_str not in response and f"<@!{IM_MINKOOK_ID}>" not in response:
+                    response = f"{mention_str} {response}"
+            state_manager.transition_by_response(response, "openclaw")
+            await _send_long(send_func, response)
+
 
 # ── Discord Client ──────────────────────────────────────────────────
 class OpenClawClient(discord.Client):
@@ -194,6 +273,23 @@ class OpenClawClient(discord.Client):
                 log("INFO", f"Synced {len(synced)} global slash command(s)")
         except Exception as e:
             log("ERROR", f"Slash sync failed: {e}")
+
+        # Start BrowserManager (will connect to debugging port 9222 via CDP)
+        global browser_mgr
+        try:
+            cfg = BrowserConfig.load_from_env()
+            cfg.ensure_dirs()
+            browser_mgr = BrowserManager(cfg)
+            log("INFO", "Initializing BrowserManager for OpenClaw (Playwright CDP)...")
+            async def start_mgr():
+                try:
+                    await browser_mgr.start()
+                    log("INFO", "BrowserManager started for OpenClaw (CDP connected)")
+                except Exception as e:
+                    log("ERROR", f"Failed to start BrowserManager in OpenClaw: {e}")
+            self.loop.create_task(start_mgr())
+        except Exception as err:
+            log("ERROR", f"Failed to initialize BrowserManager: {err}")
 
     async def on_message(self, message):
         global _last_response_time, session_history
@@ -244,18 +340,8 @@ class OpenClawClient(discord.Client):
                 system_prompt = inject_context(user_msg, is_first=is_first)
 
                 log("INFO", f"From {message.author} (ID {message.author.id}): {user_msg[:100]}")
-                response = await call_cerebras(system_prompt, user_msg)
-                log("INFO", f"Response: {response[:200]}")
-
                 _last_response_time = time.time()
-
-                if message.author.id == IM_MINKOOK_ID:
-                    mention_str = f"<@{IM_MINKOOK_ID}>"
-                    if mention_str not in response and f"<@!{IM_MINKOOK_ID}>" not in response:
-                        response = f"{mention_str} {response}"
-
-                state_manager.transition_by_response(response, "openclaw")
-                await _send_long(message.channel, response)
+                await _process_openclaw_prompt_with_fallback(message.channel, user_msg, system_prompt, message.author.id)
         except Exception as e:
             log("ERROR", f"Exception in on_message: {e}")
 
@@ -377,7 +463,6 @@ async def model_cmd(interaction: discord.Interaction):
 @app_commands.describe(prompt="Your question or instruction")
 async def openclaw_cmd(interaction: discord.Interaction, prompt: str):
     global _last_response_time
-    # Turn gate: refuse if another bot holds the floor
     if not state_manager.check_turn("openclaw"):
         await interaction.response.send_message(
             "⏳ Another bot is currently processing. Please wait or use `/reset-turn`.",
@@ -387,15 +472,57 @@ async def openclaw_cmd(interaction: discord.Interaction, prompt: str):
     await interaction.response.defer()
     is_first = len(session_history) == 0
     system_prompt = inject_context(prompt, is_first=is_first)
-    log("INFO", f"Slash from {interaction.user}: {prompt[:100]}")
-    response = await call_cerebras(system_prompt, prompt)
+    log("INFO", f"Slash /openclaw from {interaction.user}: {prompt[:100]}")
     _last_response_time = time.time()
-    if interaction.user.id != IM_MINKOOK_ID:
-        response = f"<@{IM_MINKOOK_ID}> {response}"
-    if len(response) > 1900:
-        response = response[:1900] + "\n*(truncated)*"
-    state_manager.transition_by_response(response, "openclaw")
-    await interaction.followup.send(response)
+    
+    # Use fallback pipeline
+    await _process_openclaw_prompt_with_fallback(interaction.followup, prompt, system_prompt, interaction.user.id)
+
+
+@client.tree.command(name="web-llm", description="Query an LLM web UI via browser automation")
+@app_commands.describe(
+    provider="Choice of provider: chatgpt, claude, gemini, or auto",
+    prompt="Prompt to send to the LLM"
+)
+@app_commands.choices(
+    provider=[
+        app_commands.Choice(name="auto", value="auto"),
+        app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="chatgpt", value="chatgpt"),
+        app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt: str):
+    if not state_manager.check_turn("openclaw"):
+        await interaction.response.send_message(
+            "⏳ Another bot is currently processing. Please wait or use `/reset-turn`.",
+            ephemeral=True,
+        )
+        return
+
+    await interaction.response.defer()
+    log("INFO", f"Slash /web-llm from {interaction.user} (provider={provider}): \"{prompt[:100]}\"")
+    
+    if not browser_mgr:
+        await interaction.followup.send("❌ Browser manager is not running.")
+        return
+        
+    try:
+        result = await browser_mgr.query(provider, prompt)
+        if result.success:
+            state_manager.transition_by_response(result.response, "openclaw")
+            await _send_long(interaction.followup, result.response)
+        else:
+            msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
+            if result.screenshot_path:
+                file = discord.File(result.screenshot_path, filename="error_screenshot.png")
+                await interaction.followup.send(content=msg, file=file)
+            else:
+                await interaction.followup.send(msg)
+    except Exception as e:
+        log("ERROR", f"Web LLM handler error: {e}")
+        await interaction.followup.send(f"❌ Error: {e}")
+
 
 @client.tree.command(name="status", description="OpenClaw health and session info")
 async def status_cmd(interaction: discord.Interaction):
@@ -426,6 +553,7 @@ async def help_cmd(interaction: discord.Interaction):
     await interaction.response.send_message(
         "**OpenClaw Commands**\n"
         "`/openclaw <prompt>` — Ask OpenClaw (Cerebras)\n"
+        "`/web-llm <provider> <prompt>` — Query LLM web UI via browser automation\n"
         "`/status` — Bot health\n"
         "`/session new` — Reset conversation\n"
         "`/session status` — Show history size\n"
@@ -436,6 +564,12 @@ async def help_cmd(interaction: discord.Interaction):
 @client.tree.command(name="stop", description="Shut down OpenClaw")
 async def stop_cmd(interaction: discord.Interaction):
     await interaction.response.send_message("Shutting down...")
+    if browser_mgr:
+        try:
+            await browser_mgr.stop()
+            log("INFO", "BrowserManager stopped")
+        except Exception as e:
+            log("ERROR", f"Error stopping BrowserManager: {e}")
     await client.close()
 
 @client.tree.command(name="reset-turn", description="Force reset the state machine's active turn to 'user'")

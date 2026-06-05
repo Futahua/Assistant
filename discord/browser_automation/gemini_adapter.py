@@ -1,0 +1,541 @@
+"""Gemini web UI adapter for browser-based chat automation.
+
+Drives https://gemini.google.com/app through Playwright, handling
+Angular Material components, web-component shadow DOM, and
+rich-textarea contenteditable inputs.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import TYPE_CHECKING
+
+from .base_adapter import ChatAdapter
+from .stealth import human_click, human_type, random_pause
+
+if TYPE_CHECKING:
+    from playwright.async_api import Page
+
+logger = logging.getLogger(__name__)
+
+
+class GeminiAdapter(ChatAdapter):
+    """Adapter for Google Gemini (gemini.google.com/app).
+
+    Gemini's frontend uses Angular Material and custom web-components
+    (``<rich-textarea>``, ``<model-response>``, etc.) that occasionally
+    place their real DOM inside shadow roots.  All selector look-ups
+    therefore fall back to :pymethod:`_js_query` which pierces shadow
+    boundaries when normal Playwright selectors miss.
+    """
+
+    provider: str = "gemini"
+    url: str = "https://gemini.google.com/app"
+
+    # ------------------------------------------------------------------
+    # Selectors
+    # ------------------------------------------------------------------
+
+    def get_selectors(self) -> dict[str, list[str]]:
+        """Return CSS selector lists keyed by logical UI element."""
+        return {
+            "input": [
+                'rich-textarea [contenteditable="true"]',
+                "rich-textarea",
+                ".ql-editor",
+                '[contenteditable="true"][aria-label*="prompt"]',
+                'div[contenteditable="true"][role="textbox"]',
+            ],
+            "send_button": [
+                'button[aria-label="Send message"]',
+                ".send-button",
+                "button.send-button",
+                'button[mattooltip="Send message"]',
+            ],
+            "response_container": [
+                ".response-container",
+                ".model-response-text",
+                "message-content .markdown",
+                ".conversation-container model-response",
+                "model-response .response-content",
+            ],
+            "streaming_indicator": [
+                ".loading-indicator",
+                ".generating-indicator",
+                "mat-progress-bar",
+                ".response-container.streaming",
+                "message-content .loading",
+            ],
+            "new_chat": [
+                'button[aria-label="New chat"]',
+                'a[href="/app"]',
+                ".new-chat-button",
+                'button:has-text("New chat")',
+            ],
+            "login_indicator": [
+                "[data-signin-button]",
+                'a[href*="accounts.google.com"]',
+                'button:has-text("Sign in")',
+                ".signin-button",
+            ],
+            "rate_limit": [
+                'div:has-text("try again later")',
+                'div:has-text("rate limit")',
+                'div:has-text("too many requests")',
+                '.error-message:has-text("limit")',
+            ],
+            "avatar": [
+                'img[aria-label*="Google Account"]',
+                'a[aria-label*="Google Account"]',
+                ".gb_d",
+                "#gb img",
+            ],
+        }
+
+    # ------------------------------------------------------------------
+    # Shadow-DOM helpers
+    # ------------------------------------------------------------------
+
+    async def _js_query(self, page: Page, selector: str) -> bool:
+        """Check element existence, piercing shadow roots via JS.
+
+        Falls back to a recursive ``querySelectorAll`` that walks every
+        ``shadowRoot`` in the document.
+        """
+        try:
+            found: bool = await page.evaluate(
+                """(sel) => {
+                    // Try the normal document first.
+                    if (document.querySelector(sel)) return true;
+
+                    // Walk shadow roots recursively.
+                    function deepQuery(root, s) {
+                        const el = root.querySelector(s);
+                        if (el) return el;
+                        const hosts = root.querySelectorAll('*');
+                        for (const h of hosts) {
+                            if (h.shadowRoot) {
+                                const found = deepQuery(h.shadowRoot, s);
+                                if (found) return found;
+                            }
+                        }
+                        return null;
+                    }
+                    return !!deepQuery(document, sel);
+                }""",
+                selector,
+            )
+            return found
+        except Exception:
+            logger.debug("_js_query failed for selector %r", selector)
+            return False
+
+    async def _js_get_text(self, page: Page, selector: str) -> str | None:
+        """Extract ``innerText`` from an element, piercing shadow DOM."""
+        try:
+            text: str | None = await page.evaluate(
+                """(sel) => {
+                    function deepQuery(root, s) {
+                        const el = root.querySelector(s);
+                        if (el) return el;
+                        const hosts = root.querySelectorAll('*');
+                        for (const h of hosts) {
+                            if (h.shadowRoot) {
+                                const found = deepQuery(h.shadowRoot, s);
+                                if (found) return found;
+                            }
+                        }
+                        return null;
+                    }
+                    const el = deepQuery(document, sel);
+                    return el ? el.innerText : null;
+                }""",
+                selector,
+            )
+            return text
+        except Exception:
+            logger.debug("_js_get_text failed for selector %r", selector)
+            return None
+
+    async def _js_get_all_texts(self, page: Page, selector: str) -> list[str]:
+        """Return ``innerText`` for *all* matches, piercing shadow DOM."""
+        try:
+            texts: list[str] = await page.evaluate(
+                """(sel) => {
+                    const results = [];
+                    function deepQueryAll(root, s) {
+                        root.querySelectorAll(s).forEach(el => results.push(el.innerText));
+                        root.querySelectorAll('*').forEach(h => {
+                            if (h.shadowRoot) deepQueryAll(h.shadowRoot, s);
+                        });
+                    }
+                    deepQueryAll(document, sel);
+                    return results;
+                }""",
+                selector,
+            )
+            return texts
+        except Exception:
+            logger.debug("_js_get_all_texts failed for selector %r", selector)
+            return []
+
+    async def _find_element(self, page: Page, selectors: list[str]):
+        """Return the first Playwright ``Locator`` that resolves, or *None*.
+
+        Tries each selector in *selectors* via the normal Playwright API
+        first (faster), then falls back to shadow-DOM JS probing.
+        """
+        for sel in selectors:
+            try:
+                locator = page.locator(sel).first
+                if await locator.count() > 0:
+                    logger.debug("_find_element matched %r (locator)", sel)
+                    return locator
+            except Exception:
+                pass
+
+            # JS shadow-root fallback — useful for detection, but we
+            # can't return a Locator from JS.  Return the selector
+            # string so callers can decide how to proceed.
+            if await self._js_query(page, sel):
+                logger.debug("_find_element matched %r (shadow DOM)", sel)
+                return page.locator(sel).first
+
+        return None
+
+    # ------------------------------------------------------------------
+    # Authentication
+    # ------------------------------------------------------------------
+
+    async def is_authenticated(self, page: Page) -> bool:
+        """Return *True* when the user is signed in to Gemini.
+
+        Checks for:
+        1. The rich-textarea input field (page loaded properly).
+        2. A Google-account avatar element (user is signed in).
+        3. The *absence* of any sign-in button.
+        """
+        selectors = self.get_selectors()
+
+        try:
+            # 1. Input field present?
+            input_found = False
+            for sel in selectors["input"]:
+                try:
+                    if await page.locator(sel).first.count() > 0:
+                        input_found = True
+                        break
+                except Exception:
+                    continue
+            if not input_found:
+                # Shadow DOM fallback
+                for sel in selectors["input"]:
+                    if await self._js_query(page, sel):
+                        input_found = True
+                        break
+            if not input_found:
+                logger.debug("is_authenticated: input field not found")
+                return False
+
+            # 2. Avatar present?
+            avatar_found = False
+            for sel in selectors["avatar"]:
+                try:
+                    if await page.locator(sel).first.count() > 0:
+                        avatar_found = True
+                        break
+                except Exception:
+                    continue
+            if not avatar_found:
+                for sel in selectors["avatar"]:
+                    if await self._js_query(page, sel):
+                        avatar_found = True
+                        break
+            if not avatar_found:
+                logger.debug("is_authenticated: avatar not found")
+                return False
+
+            # 3. No sign-in button?
+            for sel in selectors["login_indicator"]:
+                try:
+                    if await page.locator(sel).first.count() > 0:
+                        logger.debug("is_authenticated: sign-in button found (%s)", sel)
+                        return False
+                except Exception:
+                    continue
+
+            logger.info("is_authenticated: user appears signed in")
+            return True
+
+        except Exception:
+            logger.exception("is_authenticated: unexpected error")
+            return False
+
+    # ------------------------------------------------------------------
+    # Sending prompts
+    # ------------------------------------------------------------------
+
+    async def send_prompt(self, page: Page, prompt: str) -> None:
+        """Type *prompt* into Gemini's rich-textarea and submit it.
+
+        Steps
+        -----
+        1. Locate the ``contenteditable`` inside ``<rich-textarea>``.
+        2. Click to focus.
+        3. Clear any existing content (Ctrl+A → Backspace).
+        4. Type using ``keyboard.type()`` with human-like delays.
+        5. Short pause (300 ms).
+        6. Click the send button — fall back to Enter if not found.
+        7. Wait 500 ms for the request to dispatch.
+        """
+        selectors = self.get_selectors()
+
+        # --- locate input -------------------------------------------------
+        input_el = await self._find_element(page, selectors["input"])
+        if input_el is None:
+            logger.error("send_prompt: could not locate input field")
+            raise RuntimeError("Gemini input field not found")
+
+        # --- focus & clear -------------------------------------------------
+        try:
+            await human_click(page, input_el)
+            logger.debug("send_prompt: clicked input to focus")
+        except Exception:
+            logger.warning("send_prompt: human_click failed, trying .click()")
+            try:
+                await input_el.click()
+            except Exception:
+                logger.exception("send_prompt: could not click input")
+                raise
+
+        try:
+            await page.keyboard.press("Control+a")
+            await page.keyboard.press("Backspace")
+            logger.debug("send_prompt: cleared existing content")
+        except Exception:
+            logger.warning("send_prompt: clear step failed (non-fatal)")
+
+        # --- type prompt ---------------------------------------------------
+        try:
+            await human_type(page, prompt)
+            logger.debug("send_prompt: finished typing prompt (%d chars)", len(prompt))
+        except Exception:
+            logger.warning("send_prompt: human_type failed, falling back to keyboard.type()")
+            try:
+                await page.keyboard.type(prompt, delay=35)
+            except Exception:
+                logger.exception("send_prompt: could not type prompt")
+                raise
+
+        await random_pause(300, 400)
+
+        # --- submit --------------------------------------------------------
+        sent = False
+        for sel in selectors["send_button"]:
+            try:
+                btn = page.locator(sel).first
+                if await btn.count() > 0 and await btn.is_enabled():
+                    await human_click(page, btn)
+                    sent = True
+                    logger.debug("send_prompt: clicked send button (%s)", sel)
+                    break
+            except Exception:
+                continue
+
+        if not sent:
+            logger.info("send_prompt: send button not found/enabled — pressing Enter")
+            try:
+                await page.keyboard.press("Enter")
+            except Exception:
+                logger.exception("send_prompt: Enter key press failed")
+                raise
+
+        await random_pause(500, 650)
+        logger.info("send_prompt: prompt dispatched")
+
+    # ------------------------------------------------------------------
+    # Waiting for responses
+    # ------------------------------------------------------------------
+
+    async def wait_for_response(self, page: Page, timeout: float = 120.0) -> str:
+        """Block until Gemini finishes streaming and return the response text.
+
+        Algorithm
+        ---------
+        1. Wait for at least one response container to appear.
+        2. Poll every 200 ms — while any streaming indicator is visible
+           the model is still generating.
+        3. Once indicators disappear, extract text from the *last*
+           response container (the newest reply).
+        4. If *timeout* expires, return whatever partial text is
+           available.
+        """
+        selectors = self.get_selectors()
+        poll_interval = 0.2  # seconds
+        elapsed = 0.0
+
+        # --- 1. wait for first response container -------------------------
+        container_visible = False
+        while elapsed < timeout:
+            for sel in selectors["response_container"]:
+                try:
+                    if await page.locator(sel).first.count() > 0:
+                        container_visible = True
+                        break
+                except Exception:
+                    continue
+                if await self._js_query(page, sel):
+                    container_visible = True
+                    break
+            if container_visible:
+                logger.debug("wait_for_response: response container appeared (%.1fs)", elapsed)
+                break
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+
+        if not container_visible:
+            logger.warning("wait_for_response: no response container within %.1fs", timeout)
+            return ""
+
+        # --- 2. poll for streaming completion ------------------------------
+        while elapsed < timeout:
+            streaming = False
+            for sel in selectors["streaming_indicator"]:
+                try:
+                    loc = page.locator(sel).first
+                    if await loc.count() > 0 and await loc.is_visible():
+                        streaming = True
+                        break
+                except Exception:
+                    continue
+                if await self._js_query(page, sel):
+                    streaming = True
+                    break
+
+            if not streaming:
+                logger.debug("wait_for_response: streaming finished (%.1fs)", elapsed)
+                break
+
+            await asyncio.sleep(poll_interval)
+            elapsed += poll_interval
+
+        # --- 3. extract text from last response container ------------------
+        text = await self._extract_last_response(page, selectors["response_container"])
+
+        if elapsed >= timeout:
+            logger.warning(
+                "wait_for_response: timed out after %.1fs — returning partial text (%d chars)",
+                timeout,
+                len(text),
+            )
+        else:
+            logger.info("wait_for_response: got %d chars in %.1fs", len(text), elapsed)
+
+        return text
+
+    async def _extract_last_response(
+        self,
+        page: Page,
+        container_selectors: list[str],
+    ) -> str:
+        """Return the text of the most-recent response container.
+
+        Tries Playwright ``all_inner_texts`` first, then shadow-DOM JS.
+        """
+        for sel in container_selectors:
+            try:
+                elements = page.locator(sel)
+                count = await elements.count()
+                if count > 0:
+                    text = (await elements.nth(count - 1).inner_text()).strip()
+                    if text:
+                        return text
+            except Exception:
+                pass
+
+            # Shadow DOM fallback
+            texts = await self._js_get_all_texts(page, sel)
+            if texts:
+                last = texts[-1].strip()
+                if last:
+                    return last
+
+        logger.warning("_extract_last_response: could not extract text from any selector")
+        return ""
+
+    # ------------------------------------------------------------------
+    # Error / rate-limit detection
+    # ------------------------------------------------------------------
+
+    async def detect_rate_limit(self, page: Page) -> str | None:
+        """Return a message if a rate-limit banner is visible, else *None*."""
+        selectors = self.get_selectors()
+        for sel in selectors["rate_limit"]:
+            try:
+                loc = page.locator(sel).first
+                if await loc.count() > 0 and await loc.is_visible():
+                    msg = (await loc.inner_text()).strip()
+                    logger.warning("detect_rate_limit: %s", msg)
+                    return msg or "Rate limit detected"
+            except Exception:
+                continue
+
+            text = await self._js_get_text(page, sel)
+            if text:
+                logger.warning("detect_rate_limit (shadow): %s", text)
+                return text
+
+        return None
+
+    async def detect_error(self, page: Page) -> str | None:
+        """Return a message if an error banner is visible, else *None*.
+
+        Looks for generic Gemini error patterns: "Something went wrong",
+        network errors, etc.
+        """
+        error_selectors = [
+            '.error-message',
+            'div:has-text("Something went wrong")',
+            'div:has-text("something went wrong")',
+            '.error-banner',
+            'div.error',
+            'div:has-text("network error")',
+            'div:has-text("couldn\'t generate")',
+        ]
+        for sel in error_selectors:
+            try:
+                loc = page.locator(sel).first
+                if await loc.count() > 0 and await loc.is_visible():
+                    msg = (await loc.inner_text()).strip()
+                    logger.warning("detect_error: %s", msg)
+                    return msg or "Unknown error detected"
+            except Exception:
+                continue
+
+            text = await self._js_get_text(page, sel)
+            if text:
+                logger.warning("detect_error (shadow): %s", text)
+                return text
+
+        return None
+
+    # ------------------------------------------------------------------
+    # New conversation
+    # ------------------------------------------------------------------
+
+    async def new_conversation(self, page: Page) -> None:
+        """Start a fresh Gemini conversation.
+
+        Navigates directly to ``https://gemini.google.com/app`` which
+        always opens a blank conversation — more reliable than hunting
+        for a "New chat" button that may be behind a sidebar toggle.
+        """
+        try:
+            logger.info("new_conversation: navigating to %s", self.url)
+            await page.goto(self.url, wait_until="domcontentloaded", timeout=30_000)
+            await random_pause(1000, 1500)
+            logger.info("new_conversation: page loaded")
+        except Exception:
+            logger.exception("new_conversation: navigation failed")
+            raise
