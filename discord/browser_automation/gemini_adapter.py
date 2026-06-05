@@ -238,25 +238,7 @@ class GeminiAdapter(ChatAdapter):
                 logger.debug("is_authenticated: input field not found")
                 return False
 
-            # 2. Avatar present?
-            avatar_found = False
-            for sel in selectors["avatar"]:
-                try:
-                    if await page.locator(sel).first.count() > 0:
-                        avatar_found = True
-                        break
-                except Exception:
-                    continue
-            if not avatar_found:
-                for sel in selectors["avatar"]:
-                    if await self._js_query(page, sel):
-                        avatar_found = True
-                        break
-            if not avatar_found:
-                logger.debug("is_authenticated: avatar not found")
-                return False
-
-            # 3. No sign-in button?
+            # 2. No sign-in button?
             for sel in selectors["login_indicator"]:
                 try:
                     if await page.locator(sel).first.count() > 0:
@@ -265,7 +247,7 @@ class GeminiAdapter(ChatAdapter):
                 except Exception:
                     continue
 
-            logger.info("is_authenticated: user appears signed in")
+            logger.info("is_authenticated: user appears signed in (input found, no login indicator)")
             return True
 
         except Exception:
