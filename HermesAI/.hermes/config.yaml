@@ -1,6 +1,7 @@
 model:
-  provider: gemini
-  default: gemini-3.5-flash
+  provider: nous
+  base_url: https://inference.nousresearch.com/v1
+  default: stepfun/step-3.7-flash:free
 providers: {}
 fallback_providers: []
 credential_pool_strategies: {}
