@@ -104,7 +104,14 @@ def _atomic_write(data: dict) -> None:
         os.fsync(fd)
     finally:
         os.close(fd)
-    os.replace(tmp_path, STATE_FILE)
+    try:
+        os.replace(tmp_path, STATE_FILE)
+    except Exception:
+        try:
+            os.remove(tmp_path)
+        except Exception:
+            pass
+        raise
 
 
 # ── Public API ───────────────────────────────────────────────────────────────
