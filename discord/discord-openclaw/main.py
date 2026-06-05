@@ -524,6 +524,24 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
         await interaction.followup.send(f"❌ Error: {e}")
 
 
+@client.tree.command(name="gemini", description="Query Gemini via browser automation")
+@app_commands.describe(prompt="Prompt to send to Gemini")
+async def slash_gemini(interaction: discord.Interaction, prompt: str):
+    await slash_web_llm(interaction, "gemini", prompt)
+
+
+@client.tree.command(name="chatgpt", description="Query ChatGPT via browser automation")
+@app_commands.describe(prompt="Prompt to send to ChatGPT")
+async def slash_chatgpt(interaction: discord.Interaction, prompt: str):
+    await slash_web_llm(interaction, "chatgpt", prompt)
+
+
+@client.tree.command(name="claude", description="Query Claude via browser automation")
+@app_commands.describe(prompt="Prompt to send to Claude")
+async def slash_claude(interaction: discord.Interaction, prompt: str):
+    await slash_web_llm(interaction, "claude", prompt)
+
+
 @client.tree.command(name="status", description="OpenClaw health and session info")
 async def status_cmd(interaction: discord.Interaction):
     uptime = time.time() - start_time

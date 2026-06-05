@@ -836,6 +836,24 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
         await interaction.followup.send(f"❌ Error: {e}")
 
 
+@tree.command(name="gemini", description="Query Gemini via browser automation")
+@discord.app_commands.describe(prompt="Prompt to send to Gemini")
+async def slash_gemini(interaction: discord.Interaction, prompt: str):
+    await slash_web_llm(interaction, "gemini", prompt)
+
+
+@tree.command(name="chatgpt", description="Query ChatGPT via browser automation")
+@discord.app_commands.describe(prompt="Prompt to send to ChatGPT")
+async def slash_chatgpt(interaction: discord.Interaction, prompt: str):
+    await slash_web_llm(interaction, "chatgpt", prompt)
+
+
+@tree.command(name="claude", description="Query Claude via browser automation")
+@discord.app_commands.describe(prompt="Prompt to send to Claude")
+async def slash_claude(interaction: discord.Interaction, prompt: str):
+    await slash_web_llm(interaction, "claude", prompt)
+
+
 @tree.command(name="web-llm-status", description="Show session health and rate limit status")
 async def slash_web_llm_status(interaction: discord.Interaction):
     if not browser_mgr:
