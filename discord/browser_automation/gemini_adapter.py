@@ -257,19 +257,42 @@ class GeminiAdapter(ChatAdapter):
     # Sending prompts
     # ------------------------------------------------------------------
 
+    async def _count_response_containers(self, page: Page) -> int:
+        """Count the number of response containers currently present in the conversation."""
+        selectors = self.get_selectors()["response_container"]
+        for sel in selectors:
+            try:
+                cnt = await page.locator(sel).count()
+                if cnt > 0:
+                    return cnt
+            except Exception:
+                continue
+
+            # Shadow DOM fallback
+            texts = await self._js_get_all_texts(page, sel)
+            if texts:
+                return len(texts)
+        return 0
+
+    # ------------------------------------------------------------------
+    # Sending prompts
+    # ------------------------------------------------------------------
+
     async def send_prompt(self, page: Page, prompt: str) -> None:
         """Type *prompt* into Gemini's rich-textarea and submit it.
 
         Steps
         -----
-        1. Locate the ``contenteditable`` inside ``<rich-textarea>``.
-        2. Click to focus.
-        3. Clear any existing content (Ctrl+A → Backspace).
-        4. Type using ``keyboard.type()`` with human-like delays.
-        5. Short pause (300 ms).
-        6. Click the send button — fall back to Enter if not found.
-        7. Wait 500 ms for the request to dispatch.
+        1. Store current response container count.
+        2. Locate the ``contenteditable`` inside ``<rich-textarea>``.
+        3. Click to focus.
+        4. Clear any existing content (Ctrl+A → Backspace).
+        5. Type using ``keyboard.type()`` with human-like delays.
+        6. Short pause (300 ms).
+        7. Click the send button — fall back to Enter if not found.
+        8. Wait 500 ms for the request to dispatch.
         """
+        self._last_container_count = await self._count_response_containers(page)
         selectors = self.get_selectors()
 
         # --- locate input -------------------------------------------------
@@ -344,65 +367,97 @@ class GeminiAdapter(ChatAdapter):
 
         Algorithm
         ---------
-        1. Wait for at least one response container to appear.
-        2. Poll every 200 ms — while any streaming indicator is visible
-           the model is still generating.
-        3. Once indicators disappear, extract text from the *last*
-           response container (the newest reply).
-        4. If *timeout* expires, return whatever partial text is
-           available.
+        1. Wait for a new response container to appear (count > initial_count).
+        2. Poll every 200 ms:
+           - Check if .response-footer.complete exists in the new response.
+           - If text length is non-zero and has stopped changing for 1.5 seconds,
+             consider streaming completed.
+        3. Extract text from the new response container.
         """
         selectors = self.get_selectors()
         poll_interval = 0.2  # seconds
         elapsed = 0.0
 
-        # --- 1. wait for first response container -------------------------
+        # Retrieve and clear initial container count
+        initial_count = getattr(self, "_last_container_count", 0)
+        if hasattr(self, "_last_container_count"):
+            delattr(self, "_last_container_count")
+
+        logger.debug("wait_for_response: initial container count is %d", initial_count)
+
+        # --- 1. wait for new response container to appear ------------------
         container_visible = False
         while elapsed < timeout:
-            for sel in selectors["response_container"]:
-                try:
-                    if await page.locator(sel).first.count() > 0:
-                        container_visible = True
-                        break
-                except Exception:
-                    continue
-                if await self._js_query(page, sel):
-                    container_visible = True
-                    break
-            if container_visible:
-                logger.debug("wait_for_response: response container appeared (%.1fs)", elapsed)
+            current_count = await self._count_response_containers(page)
+            if current_count > initial_count:
+                container_visible = True
+                logger.debug(
+                    "wait_for_response: new response container appeared (count: %d -> %d) after %.1fs",
+                    initial_count,
+                    current_count,
+                    elapsed,
+                )
                 break
             await asyncio.sleep(poll_interval)
             elapsed += poll_interval
 
         if not container_visible:
-            logger.warning("wait_for_response: no response container within %.1fs", timeout)
+            logger.warning("wait_for_response: no new response container appeared within %.1fs", timeout)
             return ""
 
         # --- 2. poll for streaming completion ------------------------------
-        while elapsed < timeout:
-            streaming = False
-            for sel in selectors["streaming_indicator"]:
-                try:
-                    loc = page.locator(sel).first
-                    if await loc.count() > 0 and await loc.is_visible():
-                        streaming = True
-                        break
-                except Exception:
-                    continue
-                if await self._js_query(page, sel):
-                    streaming = True
-                    break
+        last_text = ""
+        last_change_time = elapsed
+        target_selector = selectors["response_container"][0]
 
-            if not streaming:
-                logger.debug("wait_for_response: streaming finished (%.1fs)", elapsed)
+        while elapsed < timeout:
+            # Extract current text of the newest container
+            current_text = await self._extract_last_response(
+                page, selectors["response_container"], target_index=initial_count
+            )
+
+            # Check if text changed
+            if current_text != last_text:
+                last_text = current_text
+                last_change_time = elapsed
+
+            # Check for complete footer class in the new response
+            is_complete = await page.evaluate(
+                """([sel, idx]) => {
+                    function deepQueryAll(root, s) {
+                        const res = [];
+                        root.querySelectorAll(s).forEach(el => res.push(el));
+                        root.querySelectorAll('*').forEach(h => {
+                            if (h.shadowRoot) res.push(...deepQueryAll(h.shadowRoot, s));
+                        });
+                        return res;
+                    }
+                    const containers = deepQueryAll(document, sel);
+                    if (containers.length > idx) {
+                        const footer = containers[idx].querySelector('.response-footer');
+                        return footer ? footer.classList.contains('complete') : false;
+                    }
+                    return false;
+                }""",
+                [target_selector, initial_count],
+            )
+
+            if is_complete:
+                logger.debug("wait_for_response: complete footer class detected (%.1fs)", elapsed)
+                break
+
+            # If the text is non-empty and has not changed for 1.5 seconds, we assume finished
+            if last_text and (elapsed - last_change_time >= 1.5):
+                logger.debug("wait_for_response: text stopped changing for 1.5s (%.1fs)", elapsed)
                 break
 
             await asyncio.sleep(poll_interval)
             elapsed += poll_interval
 
-        # --- 3. extract text from last response container ------------------
-        text = await self._extract_last_response(page, selectors["response_container"])
+        # --- 3. extract text from the targeted response container ----------
+        text = await self._extract_last_response(
+            page, selectors["response_container"], target_index=initial_count
+        )
 
         if elapsed >= timeout:
             logger.warning(
@@ -419,17 +474,19 @@ class GeminiAdapter(ChatAdapter):
         self,
         page: Page,
         container_selectors: list[str],
+        target_index: int = -1,
     ) -> str:
-        """Return the text of the most-recent response container.
+        """Return the text of the targeted (default most-recent) response container.
 
-        Tries Playwright ``all_inner_texts`` first, then shadow-DOM JS.
+        Tries Playwright ``nth()`` first, then shadow-DOM JS.
         """
         for sel in container_selectors:
             try:
                 elements = page.locator(sel)
                 count = await elements.count()
                 if count > 0:
-                    text = (await elements.nth(count - 1).inner_text()).strip()
+                    idx = target_index if (0 <= target_index < count) else (count - 1)
+                    text = (await elements.nth(idx).inner_text()).strip()
                     if text:
                         return text
             except Exception:
@@ -438,7 +495,8 @@ class GeminiAdapter(ChatAdapter):
             # Shadow DOM fallback
             texts = await self._js_get_all_texts(page, sel)
             if texts:
-                last = texts[-1].strip()
+                idx = target_index if (0 <= target_index < len(texts)) else -1
+                last = texts[idx].strip()
                 if last:
                     return last
 
