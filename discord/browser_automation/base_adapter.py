@@ -49,8 +49,13 @@ class ChatAdapter(ABC):
         """Return ``True`` if the page shows a logged-in session."""
 
     @abstractmethod
-    async def send_prompt(self, page: Page, prompt: str) -> None:
-        """Type and submit *prompt* to the chat interface."""
+    async def send_prompt(
+        self,
+        page: Page,
+        prompt: str,
+        file_paths: list[str] | None = None,
+    ) -> None:
+        """Type and submit *prompt* and optional file attachments to the chat interface."""
 
     @abstractmethod
     async def wait_for_response(

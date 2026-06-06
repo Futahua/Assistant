@@ -282,22 +282,62 @@ class GeminiAdapter(ChatAdapter):
     # Sending prompts
     # ------------------------------------------------------------------
 
-    async def send_prompt(self, page: Page, prompt: str) -> None:
-        """Type *prompt* into Gemini's rich-textarea and submit it.
+    async def send_prompt(
+        self,
+        page: Page,
+        prompt: str,
+        file_paths: list[str] | None = None,
+    ) -> None:
+        """Type *prompt* and optional *file_paths* into Gemini's rich-textarea and submit it.
 
         Steps
         -----
         1. Store current response container count.
-        2. Locate the ``contenteditable`` inside ``<rich-textarea>``.
-        3. Click to focus.
-        4. Clear any existing content (Ctrl+A → Backspace).
-        5. Type using ``keyboard.type()`` with human-like delays.
-        6. Short pause (300 ms).
-        7. Click the send button — fall back to Enter if not found.
-        8. Wait 500 ms for the request to dispatch.
+        2. Stage files if provided using the upload menu.
+        3. Locate the ``contenteditable`` inside ``<rich-textarea>``.
+        4. Click to focus.
+        5. Clear any existing content (Ctrl+A → Backspace).
+        6. Type using ``keyboard.type()`` with human-like delays.
+        7. Short pause (300 ms).
+        8. Click the send button — fall back to Enter if not found.
+        9. Wait 500 ms for the request to dispatch.
         """
         self._last_container_count = await self._count_response_containers(page)
         selectors = self.get_selectors()
+
+        # --- stage files if provided --------------------------------------
+        if file_paths:
+            logger.info("Uploading %d files to Gemini: %s", len(file_paths), file_paths)
+            try:
+                btn_selector = 'button[aria-label="Upload & tools"]'
+                btn = page.locator(btn_selector).first
+                await btn.wait_for(state="visible", timeout=10_000)
+                
+                # Check toggling state to avoid closing an already open menu
+                expanded = await btn.get_attribute("aria-expanded") == "true"
+                if not expanded:
+                    logger.debug("Gemini upload menu is collapsed. Hovering and clicking upload button...")
+                    await btn.hover()
+                    await asyncio.sleep(0.3)
+                    await btn.click()
+                    await asyncio.sleep(1.0)
+                else:
+                    logger.debug("Gemini upload menu is already expanded.")
+                
+                menu_item_selector = 'button[data-test-id="local-images-files-uploader-button"]'
+                handle = await page.wait_for_selector(menu_item_selector, state="visible", timeout=5000)
+                if handle:
+                    logger.info("Clicking file uploader button and setting files via file chooser...")
+                    async with page.expect_file_chooser(timeout=5000) as fc_info:
+                        await handle.click()
+                    file_chooser = await fc_info.value
+                    await file_chooser.set_files(file_paths)
+                    logger.info("Files staged in file chooser, waiting for Gemini to process uploads...")
+                    await asyncio.sleep(3.0)
+                else:
+                    logger.warning("Local images/files uploader button was not found in the menu!")
+            except Exception as e:
+                logger.exception("Failed to upload files to Gemini: %s", e)
 
         # --- locate input -------------------------------------------------
         input_el = await self._find_element(page, selectors["input"])
@@ -374,6 +414,7 @@ class GeminiAdapter(ChatAdapter):
         1. Wait for a new response container to appear (count > initial_count).
         2. Poll every 200 ms:
            - Check if .response-footer.complete exists in the new response.
+           - Check if any active streaming/generating indicators are present and reset the inactivity timer.
            - If text length is non-zero and has stopped changing for 1.5 seconds,
              consider streaming completed.
         3. Extract text from the new response container.
@@ -425,15 +466,62 @@ class GeminiAdapter(ChatAdapter):
                 last_text = current_text
                 last_change_time = elapsed
 
+            # Reset inactivity timer if active streaming/loading indicators are present
+            # (e.g. Gemini running Python code in the sandbox)
+            still_streaming = False
+            for sel in selectors["streaming_indicator"]:
+                try:
+                    loc = page.locator(sel).first
+                    if await loc.is_visible():
+                        still_streaming = True
+                        break
+                except Exception:
+                    continue
+
+            if still_streaming:
+                last_change_time = elapsed
+
             # Check for complete footer class in the new response
             is_complete = await page.evaluate(
                 """([sel, idx]) => {
                     function deepQueryAll(root, s) {
                         const res = [];
-                        root.querySelectorAll(s).forEach(el => res.push(el));
+                        root.querySelectorAll(s).forEach(el => res.res.push ? undefined : res.push(el));
                         root.querySelectorAll('*').forEach(h => {
-                            if (h.shadowRoot) res.push(...deepQueryAll(h.shadowRoot, s));
+                            if (h.shadowRoot) {
+                                // deepQueryAll returns flat array, push them all
+                                const sub = [];
+                                function walk(r) {
+                                    r.querySelectorAll(s).forEach(el => sub.push(el));
+                                    r.querySelectorAll('*').forEach(x => {
+                                        if (x.shadowRoot) walk(x.shadowRoot);
+                                    });
+                                }
+                                walk(h.shadowRoot);
+                                res.push(...sub);
+                            }
                         });
+                        return res;
+                    }
+                    const containers = deepQueryAll(document, sel);
+                    if (containers.length > idx) {
+                        const footer = containers[idx].querySelector('.response-footer');
+                        return footer ? footer.classList.contains('complete') : false;
+                    }
+                    return false;
+                }""",
+                [target_selector, initial_count],
+            ).catch(lambda e: False) if hasattr(page.evaluate, "catch") else await page.evaluate(
+                """([sel, idx]) => {
+                    function deepQueryAll(root, s) {
+                        const res = [];
+                        function walk(r) {
+                            r.querySelectorAll(s).forEach(el => res.push(el));
+                            r.querySelectorAll('*').forEach(x => {
+                                if (x.shadowRoot) walk(x.shadowRoot);
+                            });
+                        }
+                        walk(root);
                         return res;
                     }
                     const containers = deepQueryAll(document, sel);

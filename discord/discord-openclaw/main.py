@@ -237,12 +237,12 @@ async def _send_long(channel_or_send, text):
 
 
 
-async def _process_openclaw_web_llm(send_func, provider: str, prompt: str, author_id: int):
+async def _process_openclaw_web_llm(send_func, provider: str, prompt: str, author_id: int, file_paths: list[str] | None = None):
     if not browser_mgr:
         await send_func("❌ Browser automation manager is not running.")
         return
     try:
-        result = await browser_mgr.query(provider, prompt)
+        result = await browser_mgr.query(provider, prompt, file_paths=file_paths)
         if result.success:
             response = result.response
             if author_id == IM_MINKOOK_ID:
@@ -266,7 +266,7 @@ async def _process_openclaw_web_llm(send_func, provider: str, prompt: str, autho
         await send_func(f"❌ Browser automation error: {e}")
 
 
-async def _process_openclaw_prompt_with_fallback(channel_or_send, prompt: str, system_prompt: str, author_id: int):
+async def _process_openclaw_prompt_with_fallback(channel_or_send, prompt: str, system_prompt: str, author_id: int, file_paths: list[str] | None = None):
     use_web_llm = False
     target_provider = "auto"
     
@@ -293,7 +293,7 @@ async def _process_openclaw_prompt_with_fallback(channel_or_send, prompt: str, s
     send_func = channel_or_send.send if hasattr(channel_or_send, "send") else channel_or_send
         
     if use_web_llm:
-        await _process_openclaw_web_llm(send_func, target_provider, clean_prompt, author_id)
+        await _process_openclaw_web_llm(send_func, target_provider, clean_prompt, author_id, file_paths=file_paths)
     else:
         response = await call_cerebras(system_prompt, prompt)
         # Detect Cerebras failures for auto fallback
@@ -302,7 +302,7 @@ async def _process_openclaw_prompt_with_fallback(channel_or_send, prompt: str, s
             response.startswith("Cerebras is rate-limited")):
             log("WARN", f"Cerebras call failed: '{response}'. Falling back to browser automation...")
             await send_func("⚠️ Cerebras API failed or is offline. Falling back to browser automation...")
-            await _process_openclaw_web_llm(send_func, "auto", prompt, author_id)
+            await _process_openclaw_web_llm(send_func, "auto", prompt, author_id, file_paths=file_paths)
         else:
             if author_id == IM_MINKOOK_ID:
                 mention_str = f"<@{IM_MINKOOK_ID}>"
@@ -405,7 +405,32 @@ class OpenClawClient(discord.Client):
 
                 log("INFO", f"From {message.author} (ID {message.author.id}): {user_msg[:100]}")
                 _last_response_time = time.time()
-                await _process_openclaw_prompt_with_fallback(message.channel, user_msg, system_prompt, message.author.id)
+
+                local_files = []
+                if message.attachments:
+                    try:
+                        temp_dir = Path(browser_mgr.config.downloads_dir)
+                        temp_dir.mkdir(parents=True, exist_ok=True)
+                        for att in message.attachments:
+                            local_path = temp_dir / att.filename
+                            await att.save(str(local_path))
+                            local_files.append(str(local_path))
+                            log("INFO", f"Downloaded text attachment {att.filename} to {local_path}")
+                    except Exception as e:
+                        log("ERROR", f"Failed to download attachments: {e}")
+                        await message.channel.send(f"⚠️ Failed to download attachments: {e}")
+                        return
+
+                try:
+                    await _process_openclaw_prompt_with_fallback(message.channel, user_msg, system_prompt, message.author.id, file_paths=local_files)
+                finally:
+                    for fpath in local_files:
+                        try:
+                            if os.path.exists(fpath):
+                                os.remove(fpath)
+                                log("INFO", f"Cleaned up temporary file: {fpath}")
+                        except Exception as e:
+                            log("ERROR", f"Failed to delete temporary file {fpath}: {e}")
         except Exception as e:
             log("ERROR", f"Exception in on_message: {e}")
 
@@ -546,7 +571,8 @@ async def openclaw_cmd(interaction: discord.Interaction, prompt: str):
 @client.tree.command(name="web-llm", description="Query an LLM web UI via browser automation")
 @app_commands.describe(
     provider="Choice of provider: chatgpt, claude, gemini, or auto",
-    prompt="Prompt to send to the LLM"
+    prompt="Prompt to send to the LLM",
+    file="Optional file to upload to the LLM"
 )
 @app_commands.choices(
     provider=[
@@ -556,7 +582,12 @@ async def openclaw_cmd(interaction: discord.Interaction, prompt: str):
         app_commands.Choice(name="claude", value="claude"),
     ]
 )
-async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt: str):
+async def slash_web_llm(
+    interaction: discord.Interaction,
+    provider: str,
+    prompt: str,
+    file: discord.Attachment | None = None,
+):
     if not state_manager.check_turn("openclaw"):
         await interaction.response.send_message(
             "⏳ Another bot is currently processing. Please wait or use `/reset-turn`.",
@@ -571,8 +602,22 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
         await interaction.followup.send("❌ Browser manager is not running.")
         return
         
+    local_files = []
+    if file:
+        try:
+            temp_dir = Path(browser_mgr.config.downloads_dir)
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            local_path = temp_dir / file.filename
+            await file.save(str(local_path))
+            local_files.append(str(local_path))
+            log("INFO", f"Downloaded attachment {file.filename} to {local_path}")
+        except Exception as e:
+            log("ERROR", f"Failed to download attachment: {e}")
+            await interaction.followup.send(f"⚠️ Failed to download attachment: {e}")
+            return
+
     try:
-        result = await browser_mgr.query(provider, prompt)
+        result = await browser_mgr.query(provider, prompt, file_paths=local_files)
         if result.success:
             state_manager.transition_by_response(result.response, "openclaw")
             await _send_long(interaction.followup, result.response)
@@ -586,31 +631,39 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
         else:
             msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
             if result.screenshot_path:
-                file = discord.File(result.screenshot_path, filename="error_screenshot.png")
-                await interaction.followup.send(content=msg, file=file)
+                file_scr = discord.File(result.screenshot_path, filename="error_screenshot.png")
+                await interaction.followup.send(content=msg, file=file_scr)
             else:
                 await interaction.followup.send(msg)
     except Exception as e:
         log("ERROR", f"Web LLM handler error: {e}")
         await interaction.followup.send(f"❌ Error: {e}")
+    finally:
+        for fpath in local_files:
+            try:
+                if os.path.exists(fpath):
+                    os.remove(fpath)
+                    log("INFO", f"Cleaned up temporary file: {fpath}")
+            except Exception as e:
+                log("ERROR", f"Failed to delete temporary file {fpath}: {e}")
 
 
 @client.tree.command(name="gemini", description="Query Gemini via browser automation")
-@app_commands.describe(prompt="Prompt to send to Gemini")
-async def slash_gemini(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm.callback(interaction, "gemini", prompt)
+@app_commands.describe(prompt="Prompt to send to Gemini", file="Optional file to upload")
+async def slash_gemini(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
+    await slash_web_llm.callback(interaction, "gemini", prompt, file)
 
 
 @client.tree.command(name="chatgpt", description="Query ChatGPT via browser automation")
-@app_commands.describe(prompt="Prompt to send to ChatGPT")
-async def slash_chatgpt(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm.callback(interaction, "chatgpt", prompt)
+@app_commands.describe(prompt="Prompt to send to ChatGPT", file="Optional file to upload")
+async def slash_chatgpt(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
+    await slash_web_llm.callback(interaction, "chatgpt", prompt, file)
 
 
 @client.tree.command(name="claude", description="Query Claude via browser automation")
-@app_commands.describe(prompt="Prompt to send to Claude")
-async def slash_claude(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm.callback(interaction, "claude", prompt)
+@app_commands.describe(prompt="Prompt to send to Claude", file="Optional file to upload")
+async def slash_claude(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
+    await slash_web_llm.callback(interaction, "claude", prompt, file)
 
 
 @client.tree.command(name="login", description="Launch manual login flow for a provider")

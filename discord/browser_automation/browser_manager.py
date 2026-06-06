@@ -280,6 +280,7 @@ class BrowserManager:
         prompt: str,
         timeout: float = 120.0,
         new_conversation: bool = False,
+        file_paths: list[str] | None = None,
     ) -> BrowserQueryResult:
         """Send a prompt to the specified provider (or 'auto') and return the response."""
         if provider == "auto":
@@ -327,7 +328,7 @@ class BrowserManager:
                         await asyncio.sleep(1.0)
 
                     # 3. Send prompt
-                    await adapter.send_prompt(page, prompt)
+                    await adapter.send_prompt(page, prompt, file_paths=file_paths)
 
                     # 4. Wait for and extract response
                     response_text = await adapter.wait_for_response(page, timeout=timeout)

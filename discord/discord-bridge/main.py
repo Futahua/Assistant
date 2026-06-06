@@ -329,12 +329,12 @@ def extract_assistant_text(messages):
 # ---------------------------------------------------------------------------
 
 
-async def _process_web_llm(sink, provider: str, prompt: str):
+async def _process_web_llm(sink, provider: str, prompt: str, file_paths: list[str] | None = None):
     if not browser_mgr:
         await sink("❌ Browser automation manager is not running.")
         return
     try:
-        result = await browser_mgr.query(provider, prompt)
+        result = await browser_mgr.query(provider, prompt, file_paths=file_paths)
         if result.success:
             await _send_long(sink, result.response)
             if hasattr(result, "file_paths") and result.file_paths:
@@ -351,7 +351,7 @@ async def _process_web_llm(sink, provider: str, prompt: str):
         await sink(f"❌ Browser automation error: {e}")
 
 
-async def _process_prompt_with_fallback(sink, prompt: str, user_label: str, log_prefix: str):
+async def _process_prompt_with_fallback(sink, prompt: str, user_label: str, log_prefix: str, file_paths: list[str] | None = None):
     use_web_llm = False
     target_provider = "auto"
     
@@ -375,7 +375,7 @@ async def _process_prompt_with_fallback(sink, prompt: str, user_label: str, log_
         prompt = prompt[7:].strip()
         
     if use_web_llm:
-        await _process_web_llm(sink, target_provider, prompt)
+        await _process_web_llm(sink, target_provider, prompt, file_paths=file_paths)
     else:
         try:
             # Check if OpenCode is reachable by attempting to use it.
@@ -384,7 +384,7 @@ async def _process_prompt_with_fallback(sink, prompt: str, user_label: str, log_
         except Exception as e:
             log(f"[{log_prefix}] OpenCode failed: {e}. Falling back to browser...")
             await sink("⚠️ Local OpenCode server failed/offline. Falling back to browser automation...")
-            await _process_web_llm(sink, "auto", prompt)
+            await _process_web_llm(sink, "auto", prompt, file_paths=file_paths)
 
 
 
@@ -800,7 +800,8 @@ async def slash_help(interaction: discord.Interaction):
 @tree.command(name="web-llm", description="Query an LLM web UI via browser automation")
 @discord.app_commands.describe(
     provider="Choice of provider: chatgpt, claude, gemini, or auto",
-    prompt="Prompt to send to the LLM"
+    prompt="Prompt to send to the LLM",
+    file="Optional file to upload to the LLM"
 )
 @discord.app_commands.choices(
     provider=[
@@ -810,7 +811,12 @@ async def slash_help(interaction: discord.Interaction):
         discord.app_commands.Choice(name="claude", value="claude"),
     ]
 )
-async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt: str):
+async def slash_web_llm(
+    interaction: discord.Interaction,
+    provider: str,
+    prompt: str,
+    file: discord.Attachment | None = None,
+):
     if not state_manager.check_turn("bridge"):
         await interaction.response.send_message(
             "⏳ Another bot is currently processing. Please wait or use `/reset-turn`.",
@@ -825,8 +831,22 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
         await interaction.followup.send("❌ Browser manager is not running.")
         return
         
+    local_files = []
+    if file:
+        try:
+            temp_dir = Path(browser_mgr.config.downloads_dir)
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            local_path = temp_dir / file.filename
+            await file.save(str(local_path))
+            local_files.append(str(local_path))
+            log(f"Downloaded attachment {file.filename} to {local_path}")
+        except Exception as e:
+            log(f"Failed to download attachment: {e}")
+            await interaction.followup.send(f"⚠️ Failed to download attachment: {e}")
+            return
+
     try:
-        result = await browser_mgr.query(provider, prompt)
+        result = await browser_mgr.query(provider, prompt, file_paths=local_files)
         if result.success:
             state_manager.transition_by_response(result.response, "bridge")
             await _send_long(interaction.followup.send, result.response)
@@ -839,31 +859,39 @@ async def slash_web_llm(interaction: discord.Interaction, provider: str, prompt:
         else:
             msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
             if result.screenshot_path:
-                file = discord.File(result.screenshot_path, filename="error_screenshot.png")
-                await interaction.followup.send(content=msg, file=file)
+                file_scr = discord.File(result.screenshot_path, filename="error_screenshot.png")
+                await interaction.followup.send(content=msg, file=file_scr)
             else:
                 await interaction.followup.send(msg)
     except Exception as e:
         log(f"Web LLM handler error: {e}")
         await interaction.followup.send(f"❌ Error: {e}")
+    finally:
+        for fpath in local_files:
+            try:
+                if os.path.exists(fpath):
+                    os.remove(fpath)
+                    log(f"Cleaned up temporary file: {fpath}")
+            except Exception as e:
+                log(f"Failed to delete temporary file {fpath}: {e}")
 
 
 @tree.command(name="gemini", description="Query Gemini via browser automation")
-@discord.app_commands.describe(prompt="Prompt to send to Gemini")
-async def slash_gemini(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm.callback(interaction, "gemini", prompt)
+@discord.app_commands.describe(prompt="Prompt to send to Gemini", file="Optional file to upload")
+async def slash_gemini(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
+    await slash_web_llm.callback(interaction, "gemini", prompt, file)
 
 
 @tree.command(name="chatgpt", description="Query ChatGPT via browser automation")
-@discord.app_commands.describe(prompt="Prompt to send to ChatGPT")
-async def slash_chatgpt(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm.callback(interaction, "chatgpt", prompt)
+@discord.app_commands.describe(prompt="Prompt to send to ChatGPT", file="Optional file to upload")
+async def slash_chatgpt(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
+    await slash_web_llm.callback(interaction, "chatgpt", prompt, file)
 
 
 @tree.command(name="claude", description="Query Claude via browser automation")
-@discord.app_commands.describe(prompt="Prompt to send to Claude")
-async def slash_claude(interaction: discord.Interaction, prompt: str):
-    await slash_web_llm.callback(interaction, "claude", prompt)
+@discord.app_commands.describe(prompt="Prompt to send to Claude", file="Optional file to upload")
+async def slash_claude(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
+    await slash_web_llm.callback(interaction, "claude", prompt, file)
 
 
 @tree.command(name="web-llm-status", description="Show session health and rate limit status")
@@ -1258,9 +1286,24 @@ async def on_message(message):
                     await message.channel.send("❌ Browser manager is not running.")
                     return
                     
+                local_files = []
+                if message.attachments:
+                    try:
+                        temp_dir = Path(browser_mgr.config.downloads_dir)
+                        temp_dir.mkdir(parents=True, exist_ok=True)
+                        for att in message.attachments:
+                            local_path = temp_dir / att.filename
+                            await att.save(str(local_path))
+                            local_files.append(str(local_path))
+                            log(f"Downloaded text attachment {att.filename} to {local_path}")
+                    except Exception as e:
+                        log(f"Failed to download attachments: {e}")
+                        await message.channel.send(f"⚠️ Failed to download attachments: {e}")
+                        return
+
                 async with message.channel.typing():
                     try:
-                        result = await browser_mgr.query(provider, prompt_str)
+                        result = await browser_mgr.query(provider, prompt_str, file_paths=local_files)
                         if result.success:
                             state_manager.transition_by_response(result.response, "bridge")
                             await _send_long(message.channel.send, result.response)
@@ -1273,12 +1316,20 @@ async def on_message(message):
                         else:
                             msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
                             if result.screenshot_path:
-                                file = discord.File(result.screenshot_path, filename="error_screenshot.png")
-                                await message.channel.send(content=msg, file=file)
+                                file_scr = discord.File(result.screenshot_path, filename="error_screenshot.png")
+                                await message.channel.send(content=msg, file=file_scr)
                             else:
                                 await message.channel.send(msg)
                     except Exception as e:
                         await message.channel.send(f"❌ Error: {e}")
+                    finally:
+                        for fpath in local_files:
+                            try:
+                                if os.path.exists(fpath):
+                                    os.remove(fpath)
+                                    log(f"Cleaned up temporary file: {fpath}")
+                            except Exception as e:
+                                log(f"Failed to delete temporary file {fpath}: {e}")
                 return
                 
             # 3. /web-llm-status
@@ -1510,6 +1561,21 @@ async def on_message(message):
     if await check_and_handle_relay(prompt, message.channel.send, message.author.id):
         return
 
+    local_files = []
+    if message.attachments:
+        try:
+            temp_dir = Path(browser_mgr.config.downloads_dir)
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            for att in message.attachments:
+                local_path = temp_dir / att.filename
+                await att.save(str(local_path))
+                local_files.append(str(local_path))
+                log(f"Downloaded text attachment {att.filename} to {local_path}")
+        except Exception as e:
+            log(f"Failed to download attachments: {e}")
+            await message.channel.send(f"⚠️ Failed to download attachments: {e}")
+            return
+
     async with message.channel.typing():
         async def send(text):
             final_text = text
@@ -1521,10 +1587,18 @@ async def on_message(message):
             await message.channel.send(final_text)
         try:
             _last_response_time = time.time()
-            await _process_prompt_with_fallback(send, prompt, str(message.author), "msg")
+            await _process_prompt_with_fallback(send, prompt, str(message.author), "msg", file_paths=local_files)
         except Exception as e:
             log(f"  -> msg handler error: {e}")
             await message.channel.send(f"Error: {e}")
+        finally:
+            for fpath in local_files:
+                try:
+                    if os.path.exists(fpath):
+                        os.remove(fpath)
+                        log(f"Cleaned up temporary file: {fpath}")
+                except Exception as e:
+                    log(f"Failed to delete temporary file {fpath}: {e}")
 
 
 async def _send_long(sink, text):

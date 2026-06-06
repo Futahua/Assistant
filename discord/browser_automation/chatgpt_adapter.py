@@ -166,20 +166,38 @@ class ChatGPTAdapter(ChatAdapter):
     # Sending prompts
     # ------------------------------------------------------------------
 
-    async def send_prompt(self, page: Page, prompt: str) -> None:
+    async def send_prompt(
+        self,
+        page: Page,
+        prompt: str,
+        file_paths: list[str] | None = None,
+    ) -> None:
         """Type *prompt* into the chat input and submit it.
 
         Falls back to pressing ``Enter`` when the send button cannot be
         located.
         """
-        logger.info("Sending prompt (%d chars) …", len(prompt))
+        logger.info("Sending prompt (%d chars) with %d file uploads …", len(prompt), len(file_paths) if file_paths else 0)
 
         # 1. Wait for the input field
         input_el = await self._try_selectors(page, "input", timeout=10_000)
         if input_el is None:
             raise RuntimeError("Could not locate the ChatGPT input field")
 
-        # 2. Focus the input
+        # 2. Stage files if provided
+        if file_paths:
+            logger.info("Uploading %d files to ChatGPT: %s", len(file_paths), file_paths)
+            try:
+                file_input = page.locator("input#upload-files")
+                await file_input.wait_for(state="attached", timeout=5000)
+                await file_input.set_input_files(file_paths)
+                logger.info("Files staged, waiting for ChatGPT to process uploads...")
+                # Give ChatGPT 2.5 seconds to process and render files in the input box
+                await asyncio.sleep(2.5)
+            except Exception as e:
+                logger.exception("Failed to upload files to ChatGPT: %s", e)
+
+        # 3. Focus the input
         try:
             await human_click(page, input_el)
         except Exception:
@@ -188,7 +206,7 @@ class ChatGPTAdapter(ChatAdapter):
 
         await random_pause(300, 600)
 
-        # 3. Type the prompt with human-like cadence
+        # 4. Type the prompt with human-like cadence
         try:
             await human_type(page, prompt)
         except Exception:
@@ -197,10 +215,12 @@ class ChatGPTAdapter(ChatAdapter):
 
         await random_pause(200, 400)
 
-        # 4. Click the send button (or press Enter)
-        send_btn = await self._try_selectors(page, "send_button", timeout=500)
+        # 5. Click the send button (or press Enter)
+        send_btn = await self._try_selectors(page, "send_button", timeout=1000)
         if send_btn is not None:
             try:
+                # Wait for send button to be enabled if files are uploading/uploaded
+                await send_btn.wait_for(state="visible", timeout=2000)
                 await human_click(page, send_btn)
                 logger.debug("Clicked the send button")
             except Exception:
@@ -210,7 +230,7 @@ class ChatGPTAdapter(ChatAdapter):
             logger.debug("Send button not found; pressing Enter")
             await page.keyboard.press("Enter")
 
-        # 5. Let the send register
+        # 6. Let the send register
         await asyncio.sleep(0.5)
         logger.info("Prompt sent")
 

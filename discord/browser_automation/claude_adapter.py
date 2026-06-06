@@ -137,12 +137,33 @@ class ClaudeAdapter(ChatAdapter):
             logger.exception("is_authenticated: unexpected error")
             return False
 
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._last_container_count = 0
+
+    async def _count_response_containers(self, page: Page) -> int:
+        """Count the current response containers on the page."""
+        selectors = self.get_selectors()["response_container"]
+        for sel in selectors:
+            try:
+                count = await page.locator(sel).count()
+                if count > 0:
+                    return count
+            except Exception:
+                continue
+        return 0
+
     # ------------------------------------------------------------------
     # Sending a prompt
     # ------------------------------------------------------------------
 
-    async def send_prompt(self, page: Page, prompt: str) -> None:
-        """Type *prompt* into Claude's ProseMirror editor and submit it.
+    async def send_prompt(
+        self,
+        page: Page,
+        prompt: str,
+        file_paths: list[str] | None = None,
+    ) -> None:
+        """Type *prompt* and optional *file_paths* into Claude's ProseMirror editor and submit it.
 
         ProseMirror uses a ``contenteditable`` div – ``page.fill()`` does
         **not** trigger the framework's internal event listeners, so we
@@ -156,28 +177,45 @@ class ClaudeAdapter(ChatAdapter):
             if editor is None:
                 raise RuntimeError("Could not locate the ProseMirror input element")
 
-            # 2. Focus the editor
+            # 2. Stage files if provided
+            if file_paths:
+                logger.info("Uploading %d files to Claude: %s", len(file_paths), file_paths)
+                try:
+                    file_input = page.locator('input[data-testid="file-upload"]').first
+                    await file_input.wait_for(state="attached", timeout=5000)
+                    await file_input.set_input_files(file_paths)
+                    logger.info("Files staged, waiting for Claude to process uploads...")
+                    # Give Claude 2.5 seconds to process and render files in the input box
+                    await asyncio.sleep(2.5)
+                except Exception as e:
+                    logger.exception("Failed to upload files to Claude: %s", e)
+
+            # 3. Focus the editor
             await human_click(page, editor)
             logger.debug("send_prompt: editor focused")
 
-            # 3. Clear any pre-existing content
+            # 4. Clear any pre-existing content
             await page.keyboard.press("Control+A")
             await page.keyboard.press("Backspace")
             await random_pause(page, 100, 250)
             logger.debug("send_prompt: editor cleared")
 
-            # 4. Type the prompt with human-like delays
+            # 5. Type the prompt with human-like delays
             await human_type(page, prompt)
             logger.debug("send_prompt: prompt typed (%d chars)", len(prompt))
 
-            # 5. Brief pause before sending
+            # 6. Brief pause before sending
             await asyncio.sleep(0.3)
 
             # Close any open autocompletes or popovers by pressing Escape
             await page.keyboard.press("Escape")
             await asyncio.sleep(0.2)
 
-            # 6. Click the send button (fall back to Enter)
+            # Record container count before sending prompt (to wait for it to increase in wait_for_response)
+            self._last_container_count = await self._count_response_containers(page)
+            logger.info("Claude container count before prompt: %d", self._last_container_count)
+
+            # 7. Click the send button (fall back to Enter)
             send_btn = await self._find_first(page, selectors["send_button"], timeout=3000)
             if send_btn is not None:
                 await human_click(page, send_btn)
@@ -186,7 +224,7 @@ class ClaudeAdapter(ChatAdapter):
                 await page.keyboard.press("Enter")
                 logger.debug("send_prompt: send via Enter key")
 
-            # 7. Short wait to let the request fire
+            # 8. Short wait to let the request fire
             await asyncio.sleep(0.5)
 
         except Exception:
@@ -200,7 +238,7 @@ class ClaudeAdapter(ChatAdapter):
     async def wait_for_response(self, page: Page, timeout: float = 120.0) -> str:
         """Wait for Claude to finish streaming and return the full response text.
 
-        1. Wait for a response container or streaming indicator to appear.
+        1. Wait for a new response container to appear (count increases).
         2. Poll every 200 ms until streaming stops.
         3. Extract text from the last Claude response container.
         4. If an artifact panel is open, append its content.
@@ -212,12 +250,26 @@ class ClaudeAdapter(ChatAdapter):
         )
 
         try:
-            # --- step 1: wait for the response region to materialise ---
-            try:
-                await page.wait_for_selector(combined_wait, timeout=30_000)
-                logger.debug("wait_for_response: response region detected")
-            except Exception:
-                logger.warning("wait_for_response: no response container appeared within 30 s")
+            # --- step 1: wait for the container count to increase ---
+            expected_count = self._last_container_count + 1
+            logger.info("Waiting for response container count to exceed %d...", expected_count - 1)
+
+            container_appeared = False
+            for _ in range(50):  # 50 * 200ms = 10s
+                current_count = await self._count_response_containers(page)
+                if current_count >= expected_count:
+                    container_appeared = True
+                    logger.debug("New response container detected (count: %d)", current_count)
+                    break
+                await asyncio.sleep(0.2)
+
+            if not container_appeared:
+                logger.warning("No new response container appeared within 10s, checking for generic containers...")
+                try:
+                    await page.wait_for_selector(combined_wait, timeout=5000)
+                    logger.debug("wait_for_response: response region detected via wait_for_selector")
+                except Exception:
+                    logger.warning("wait_for_response: no response container appeared within 5 s fallback")
 
             # --- step 2: poll until streaming finishes ---
             elapsed = 0.0
@@ -228,7 +280,7 @@ class ClaudeAdapter(ChatAdapter):
                 for sel in selectors["streaming_indicator"]:
                     try:
                         loc = page.locator(sel).first
-                        if await loc.is_visible(timeout=500):
+                        if await loc.is_visible():
                             still_streaming = True
                             break
                     except Exception:  # noqa: BLE001
