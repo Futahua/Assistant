@@ -69,6 +69,21 @@ def log(level, msg):
     except Exception:
         pass
 
+import logging
+class OpenClawLogForwardHandler(logging.Handler):
+    def emit(self, record):
+        try:
+            level_name = record.levelname
+            msg = f"[{record.name}] {record.getMessage()}"
+            log(level_name, msg)
+        except Exception:
+            self.handleError(record)
+
+root_logger = logging.getLogger()
+root_logger.setLevel(logging.INFO)
+if not any(isinstance(h, OpenClawLogForwardHandler) for h in root_logger.handlers):
+    root_logger.addHandler(OpenClawLogForwardHandler())
+
 # ── Context Injection ───────────────────────────────────────────────
 def read_file_safe(path):
     try:

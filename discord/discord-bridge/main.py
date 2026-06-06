@@ -1698,6 +1698,24 @@ if __name__ == "__main__":
             f.write(line)
         safe = msg.encode("utf-8", errors="replace").decode("utf-8", errors="replace")
         print(safe, flush=True)
+
+    import logging
+    class LogForwardHandler(logging.Handler):
+        def emit(self, record):
+            try:
+                msg = self.format(record)
+                log(msg)
+            except Exception:
+                self.handleError(record)
+
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    # Avoid duplicate handlers if re-initialized
+    if not any(isinstance(h, LogForwardHandler) for h in root_logger.handlers):
+        handler = LogForwardHandler()
+        handler.setFormatter(logging.Formatter("[%(name)s] %(message)s"))
+        root_logger.addHandler(handler)
+
     log(f"Starting bridge. PASS={'yes' if SERVER_PASS else 'no'}, EXE={OPENCODE_EXE}, HERMES_HOME={HERMES_HOME}")
     try:
         client.run(DISCORD_BOT_TOKEN)

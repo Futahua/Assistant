@@ -344,32 +344,48 @@ class BrowserManager:
                                 break
                         
                         if last_container:
-                            download_elements = await last_container.locator(
-                                "button:has-text('Download'), a:has-text('Download'), [title*='Download'], [aria-label*='Download']"
-                            ).all()
-                            
+                            all_candidates = await last_container.locator("button, a").all()
+                            download_elements = []
+                            for el in all_candidates:
+                                if not await el.is_visible():
+                                    continue
+                                text = (await el.inner_text()).strip().lower()
+                                title = (await el.get_attribute("title") or "").lower()
+                                aria_label = (await el.get_attribute("aria-label") or "").lower()
+                                cls = (await el.get_attribute("class") or "").lower()
+                                
+                                is_dl = (
+                                    "download" in text
+                                    or "download" in title
+                                    or "download" in aria_label
+                                    or "behavior-btn" in cls
+                                    or "file" in text
+                                    or any(ext in text for ext in [".txt", ".docx", ".md", ".pdf", ".csv", ".xlsx", ".zip", ".json", ".pptx"])
+                                )
+                                if is_dl:
+                                    download_elements.append(el)
+
                             seen_htmls = set()
                             for el in download_elements:
-                                if await el.is_visible():
-                                    html = await el.evaluate("el => el.outerHTML")
-                                    if html in seen_htmls:
-                                        continue
-                                    seen_htmls.add(html)
+                                html = await el.evaluate("el => el.outerHTML")
+                                if html in seen_htmls:
+                                    continue
+                                seen_htmls.add(html)
+                                
+                                logger.info("[%s] Found download element: %s. Clicking to download...", target_provider, html[:100])
+                                try:
+                                    async with page.expect_download(timeout=10000) as download_info:
+                                        await el.click()
+                                    download = await download_info.value
                                     
-                                    logger.info("[%s] Found download element: %s. Clicking to download...", target_provider, html[:100])
-                                    try:
-                                        async with page.expect_download(timeout=10000) as download_info:
-                                            await el.click()
-                                        download = await download_info.value
-                                        
-                                        self.config.ensure_dirs()
-                                        filename = download.suggested_filename
-                                        dest_path = self.config.downloads_dir / filename
-                                        await download.save_as(str(dest_path))
-                                        file_paths.append(str(dest_path))
-                                        logger.info("[%s] Downloaded file successfully: %s", target_provider, dest_path)
-                                    except Exception as dl_err:
-                                        logger.warning("[%s] Failed to download from element: %s", target_provider, dl_err)
+                                    self.config.ensure_dirs()
+                                    filename = download.suggested_filename
+                                    dest_path = self.config.downloads_dir / filename
+                                    await download.save_as(str(dest_path))
+                                    file_paths.append(str(dest_path))
+                                    logger.info("[%s] Downloaded file successfully: %s", target_provider, dest_path)
+                                except Exception as dl_err:
+                                    logger.warning("[%s] Failed to download from element: %s", target_provider, dl_err)
                     except Exception as scan_err:
                         logger.error("[%s] Error scanning for downloads: %s", target_provider, scan_err)
 

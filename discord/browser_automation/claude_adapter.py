@@ -44,10 +44,11 @@ class ClaudeAdapter(ChatAdapter):
                 "fieldset [contenteditable]",
             ],
             "send_button": [
-                'button[aria-label="Send Message"]',
+                'button[aria-label="Send message" i]',
+                'button[aria-label="Send Message" i]',
+                'button[aria-label*="Send" i]',
                 'button[type="submit"]',
                 "fieldset button:last-of-type",
-                'button:has(svg path[d*="M"])',
             ],
             "response_container": [
                 ".font-claude-message",
@@ -171,6 +172,10 @@ class ClaudeAdapter(ChatAdapter):
 
             # 5. Brief pause before sending
             await asyncio.sleep(0.3)
+
+            # Close any open autocompletes or popovers by pressing Escape
+            await page.keyboard.press("Escape")
+            await asyncio.sleep(0.2)
 
             # 6. Click the send button (fall back to Enter)
             send_btn = await self._find_first(page, selectors["send_button"], timeout=3000)
