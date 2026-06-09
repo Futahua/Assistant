@@ -71,15 +71,15 @@ async def decide_next_step(
         client = OpenCodeClient.from_config(cfg, model_name)
         messages = await client.complete(
             prompt,
-            timeout=30,
-            poll_count=15,
-            poll_interval=1.0,
+            timeout=60,
+            poll_count=30,
+            poll_interval=2.0,
         )
     except Exception as e:
         logger.warning("Decide next step LLM call failed: %s", e)
-        if context.last_result:
-            return WorkflowStep("answer", {"response": context.last_result})
-        return WorkflowStep("answer", {"response": "I encountered an error processing your request."})
+        if context.outputs:
+            return WorkflowStep("answer", {"response": str(context.outputs[-1])})
+        return WorkflowStep("search", {"query": context.last_result})
 
     try:
         for msg in messages:
@@ -101,6 +101,6 @@ async def decide_next_step(
     except Exception as e:
         logger.warning("Decision parse failed: %s", e)
 
-    if context.last_result:
-        return WorkflowStep("answer", {"response": context.last_result})
-    return WorkflowStep("answer", {"response": "I couldn't find a good answer."})
+    if context.outputs:
+        return WorkflowStep("answer", {"response": str(context.outputs[-1])})
+    return WorkflowStep("search", {"query": context.last_result})
