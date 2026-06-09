@@ -64,6 +64,7 @@ class WorkflowContext:
 |------|--------|
 | `web_llm` is text-only, no tools, no planning, no recursion | Prevents infinite loops via Gemini asking Gemini |
 | `MAX_STEPS = 8` hard cap | Safety limit across all replan passes |
+| `MAX_REPLANS = 3` cap | Prevents fruitless replan loops with no meaningful progress |
 | Named step IDs (`"search_news"`), not `<from_step_N_result>` | Scales to branching workflows |
 | Planner separate from `_browse_decision` | Different abstraction (step list vs single mode) |
 | `WorkflowExecutor` separate from `TaskExecutor` | Different abstraction (plan vs mode) |
@@ -77,7 +78,9 @@ class WorkflowContext:
 - Replanner returns either `continue` with more steps, or `enough` with a summary
 - Replanner uses the same LLM as the planner
 - `MAX_STEPS = 8` counts ALL steps across ALL replan passes (prevents infinite loops)
+- `MAX_REPLANS = 3` prevents fruitless replan cycles
 - Replanner prompt includes current context + remaining steps + instruction to decide if enough information has been gathered
+- **Deferred**: Planner confidence score (`"confidence": 0.91` alongside plan) — would gate execution vs fallback when confidence < 0.6. Not needed for v1.
 
 ## Integration in `on_message`
 

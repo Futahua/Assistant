@@ -26,6 +26,8 @@ from browser_automation.browser_manager import BrowserManager
 from browser_automation.config import BrowserConfig
 from browser_automation.agent_controller import load_experience, load_checkpoint, web_do, browse_mode_decision
 from browser_automation.task_executor import TaskExecutor
+from browser_automation.workflow_planner import plan_workflow
+from browser_automation.workflow_executor import WorkflowExecutor
 
 
 load_dotenv(override=True)
@@ -2496,9 +2498,22 @@ async def on_message(message):
     if not prompt:
         return
 
-    # ── Browse-mode decision (via TaskExecutor) ──────────────────────
+    # ── Browse-mode decision (WorkflowExecutor > TaskExecutor fallback) ──
     if browser_mgr and getattr(browser_mgr.config, "agent_browse_mode_enabled", True):
         if not message.content.startswith("/"):
+            try:
+                # Try multi-step workflow first
+                plan = await plan_workflow(prompt, browser_mgr, model_name=MODEL_NAME)
+                if plan and len(plan.steps) > 1:
+                    wf_executor = WorkflowExecutor(browser_mgr, model_name=MODEL_NAME)
+                    result = await wf_executor.execute(plan)
+                    if result:
+                        log(f"Workflow completed for: {prompt[:60]}")
+                        await message.channel.send(result)
+                        return
+            except Exception as wf_err:
+                log(f"Workflow failed, falling back to TaskExecutor: {wf_err}")
+
             try:
                 executor = TaskExecutor(browser_mgr, model_name=MODEL_NAME)
                 mode, result = await executor.execute(prompt)
