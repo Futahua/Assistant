@@ -36,28 +36,29 @@ async def decide_next_step(
     Returns a WorkflowStep with action in:
       search | extract | browse | web_llm | answer
     """
-    context_summary = (
-        f"Steps completed: {context.step_count}\n"
-    )
+    context_summary = f"Steps completed: {context.step_count} of {MAX_STEPS}\n"
     if context.outputs:
-        context_summary += "Previous step results:\n"
+        context_summary += "Results from completed steps:\n"
         for i, out in enumerate(context.outputs, 1):
             context_summary += f"  Step {i}: {str(out)[:300]}\n"
+    else:
+        context_summary += "No steps completed yet.\n"
+    context_summary += f"\nOriginal user request: {context.last_result[:500]}\n"
 
     prompt = (
-        "You are a workflow agent. Decide the next action.\n\n"
+        "You are a workflow agent.\n\n"
         f"{context_summary}\n"
-        "Available actions:\n"
-        '- "search" — web search. Params: query\n'
-        '- "extract" — fetch a URL. Params: url\n'
-        '- "browse" — interactive browser agent. Params: prompt\n'
-        '- "web_llm" — query a web LLM. Params: provider, prompt\n'
-        '- "answer" — final response. Params: response\n\n'
-        "When answering:\n"
-        "- Read all previous step results carefully\n"
-        "- Provide a complete, natural response in the user's language\n"
-        "- Don't list the steps themselves — just give the answer\n"
-        "- If you need more info, pick a non-answer action\n\n"
+        "Choose the next action:\n"
+        '- "search" — web search for current information. Params: query\n'
+        '- "extract" — fetch and extract content from a URL. Params: url\n'
+        '- "browse" — interactive browser agent for complex sites. Params: prompt\n'
+        '- "web_llm" — ask ChatGPT/Gemini/Claude/DeepSeek. Params: provider, prompt\n'
+        '- "answer" — final response to the user.\n\n'
+        "Rules:\n"
+        "- If steps_completed is 0, you CANNOT use answer. You must search, extract, browse, or web_llm\n"
+        "- If steps_completed > 0, carefully read the results to decide if you have enough to answer\n"
+        "- Answer in the user's language (Vietnamese, English, etc.)\n"
+        "- Provide a complete, natural answer — don't list the steps you took\n\n"
         "Response format — ONLY valid JSON, no markdown:\n"
         '{"action": "search|extract|browse|web_llm|answer", "params": {...}}\n'
     )
@@ -77,9 +78,8 @@ async def decide_next_step(
         )
     except Exception as e:
         logger.warning("Decide next step LLM call failed: %s", e)
-        if context.last_result:
-            return WorkflowStep("answer", {"response": context.last_result})
-        return WorkflowStep("answer", {"response": "I encountered an error processing your request."})
+        # Force a search with the user's original request as query
+        return WorkflowStep("search", {"query": context.last_result})
 
     try:
         for msg in messages:
@@ -101,6 +101,4 @@ async def decide_next_step(
     except Exception as e:
         logger.warning("Decision parse failed: %s", e)
 
-    if context.last_result:
-        return WorkflowStep("answer", {"response": context.last_result})
-    return WorkflowStep("answer", {"response": "I couldn't find a good answer."})
+    return WorkflowStep("search", {"query": context.last_result})

@@ -37,7 +37,7 @@ class WorkflowExecutor:
             )
 
             if decision.action == "answer":
-                return decision.params.get("response", "")
+                return decision.params.get("response", decision.params.get("prompt", ""))
 
             result = await self._dispatch(decision, context)
             context.outputs.append(result)

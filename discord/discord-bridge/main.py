@@ -2512,6 +2512,7 @@ async def on_message(message):
                         if result:
                             await message.channel.send(result)
                             return
+                        log("Workflow returned empty result, skipping browse-mode")
                     except Exception as wf_err:
                         log(f"Workflow failed, falling back: {wf_err}")
 
