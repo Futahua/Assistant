@@ -45,6 +45,24 @@ class WorkflowExecutor:
             )
 
             if decision.action == "answer":
+                if context.step_count == 1:
+                    # First step answering without doing any work —
+                    # the LLM is ignoring the workflow. Fall back to answer
+                    # with the response if it's substantial, otherwise
+                    # return empty to let the caller fall through.
+                    resp = decision.params.get("response", "").strip()
+                    if len(resp) > 50:
+                        return resp
+                    # Not a real answer — the LLM blew off the request.
+                    # Force a search with the original prompt.
+                    logger.info("Answer on step 1 rejected (too short/empty), forcing search")
+                    result = await self._search(
+                        WorkflowStep("search", {"query": context.last_result}),
+                        context,
+                    )
+                    context.outputs.append(result)
+                    context.last_result = result
+                    continue
                 return decision.params.get("response", decision.params.get("prompt", ""))
 
             if progress_callback:
