@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import os
 import re
 import time
 import urllib.request
 import urllib.error
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -214,6 +217,7 @@ def build_decision_prompt(
     plan_steps: list[str] | None = None,
     current_plan_step: int = 0,
     site_notes: str = "",
+    extra_context: str = "",
 ) -> list[dict]:
     system = (
         "You are a web navigation agent controlling a real browser via Playwright.\n"
@@ -249,6 +253,8 @@ def build_decision_prompt(
     )
     if site_notes:
         system += f"\nKnown about the target site: {site_notes}\n"
+    if extra_context:
+        system += extra_context
 
     history_formatted = "\n".join(
         f"{i+1}. {entry}" for i, entry in enumerate(history[-10:])
@@ -373,6 +379,187 @@ async def detect_block(page: Any) -> str | None:
             pass
     return None
 
+# ── Notebook (persistent memory) ──────────────────────────────────────
+
+def load_notebook(notebook_path) -> dict:
+    try:
+        p = Path(notebook_path)
+        if p.exists():
+            with open(p, "r", encoding="utf-8") as f:
+                return json.load(f)
+    except Exception as e:
+        logger.warning("Failed to load agent notebook: %s", e)
+    return {}
+
+def save_notebook(notebook_path, notebook) -> None:
+    try:
+        p = Path(notebook_path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        tmp = p.with_suffix(".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(notebook, f, indent=2, ensure_ascii=False)
+        tmp.replace(p)
+    except Exception as e:
+        logger.warning("Failed to save agent notebook: %s", e)
+
+def extract_domains_from_objective(objective: str) -> list:
+    if not objective:
+        return []
+    domains = []
+    lower = objective.lower()
+    matches = re.findall(r'([a-zA-Z0-9-]+\.[a-zA-Z]{2,})', objective)
+    for m in matches:
+        domains.append(m.lower())
+    site_names = {
+        "wikipedia": "wikipedia.org", "amazon": "amazon.com",
+        "google": "google.com", "youtube": "youtube.com",
+        "github": "github.com", "reddit": "reddit.com",
+        "twitter": "twitter.com", "x.com": "x.com",
+        "facebook": "facebook.com", "instagram": "instagram.com",
+        "linkedin": "linkedin.com", "stackoverflow": "stackoverflow.com",
+        "stack overflow": "stackoverflow.com", "discord": "discord.com",
+        "chatgpt": "chatgpt.com", "openai": "openai.com",
+        "netflix": "netflix.com", "spotify": "spotify.com",
+        "ebay": "ebay.com", "walmart": "walmart.com",
+        "bestbuy": "bestbuy.com", "target": "target.com",
+    }
+    for name, domain in site_names.items():
+        if name in lower and domain not in domains:
+            domains.append(domain)
+    return domains
+
+def notebook_lookup(notebook, objective, current_url="") -> dict | None:
+    if not notebook:
+        return None
+    candidate_domains = extract_domains_from_objective(objective)
+    if current_url:
+        m = re.search(r'https?://([^/]+)', current_url)
+        if m and m.group(1) not in candidate_domains:
+            candidate_domains.append(m.group(1))
+    now = time.time()
+    for domain in candidate_domains:
+        entry = notebook.get(domain)
+        if isinstance(entry, dict):
+            ts = entry.get("timestamp", 0)
+            age_days = (now - ts) / 86400
+            if age_days <= 7:
+                logger.info("Notebook domain match: %s (%.0f days old)", domain, age_days)
+                return entry
+    return None
+
+# ── Screenshot helper ─────────────────────────────────────────────────
+
+async def take_error_screenshot(page, screenshots_dir, label="error") -> str | None:
+    try:
+        Path(screenshots_dir).mkdir(parents=True, exist_ok=True)
+        ts = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = f"agent_{label}_{ts}.png"
+        filepath = Path(screenshots_dir) / filename
+        await page.screenshot(path=str(filepath), full_page=False)
+        logger.info("Agent screenshot saved: %s", filepath)
+        return str(filepath)
+    except Exception as e:
+        logger.warning("Failed to take agent screenshot: %s", e)
+        return None
+
+# ── Auto-browse decision (R4) ─────────────────────────────────────────
+
+async def auto_browse_decision(
+    user_message: str,
+    browser_mgr: Any,
+    model_name: str | None = None,
+) -> bool:
+    """Ask OpenCode whether this user message needs web browsing.
+    Returns True if browsing is needed, False otherwise.
+    NEVER raises — returns False (no browse) on any failure."""
+    if not user_message or not user_message.strip():
+        return False
+    try:
+        cfg = browser_mgr.config
+        if not getattr(cfg, "agent_auto_browse_enabled", True):
+            return False
+
+        decision_prompt = (
+            "You are a decision engine. A user sent a message to an AI assistant. "
+            "Your ONLY job is to decide: does answering this require browsing the "
+            "live web, or can the assistant answer from its existing knowledge?\n\n"
+            "Reply with EXACTLY ONE WORD:\n"
+            "- 'browse' if the user asks about current/real-time information, "
+            "prices, news, weather, stock data, website content, or anything "
+            "that requires visiting a web page.\n"
+            "- 'answer' if the user is asking a general knowledge question, "
+            "talking about code, asking for help, or anything the assistant "
+            "can answer from its training data.\n\n"
+            f"User message: {user_message}\n\nDecision:"
+        )
+
+        opencode_url = getattr(cfg, "agent_opencode_url", "http://localhost:4099")
+        active_model = model_name or getattr(cfg, "agent_auto_browse_model", "") or \
+                       getattr(cfg, "agent_opencode_model", "") or "opencode/big-pickle"
+        server_pass = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
+
+        # Create session
+        session_payload = json.dumps({"model": active_model}).encode("utf-8")
+        session_req = urllib.request.Request(
+            f"{opencode_url}/session",
+            data=session_payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        if server_pass:
+            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
+            session_req.add_header("Authorization", f"Basic {auth_bytes}")
+        with urllib.request.urlopen(session_req, timeout=5) as resp:
+            session_data = json.loads(resp.read())
+        session_id = session_data.get("id")
+        if not session_id:
+            return False
+
+        # Send decision prompt
+        msg_payload = json.dumps({
+            "role": "user",
+            "parts": [{"type": "text", "text": decision_prompt}],
+        }).encode("utf-8")
+        msg_req = urllib.request.Request(
+            f"{opencode_url}/session/{session_id}/message",
+            data=msg_payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        if server_pass:
+            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
+            msg_req.add_header("Authorization", f"Basic {auth_bytes}")
+        with urllib.request.urlopen(msg_req, timeout=15) as resp:
+            resp.read()
+
+        # Poll for decision
+        get_req = urllib.request.Request(
+            f"{opencode_url}/session/{session_id}/message",
+            method="GET",
+        )
+        if server_pass:
+            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
+            get_req.add_header("Authorization", f"Basic {auth_bytes}")
+
+        for _ in range(15):
+            await asyncio.sleep(1)
+            with urllib.request.urlopen(get_req, timeout=5) as resp:
+                msgs = json.loads(resp.read())
+            for msg in msgs:
+                info = msg.get("info", {})
+                if info.get("role") != "assistant":
+                    continue
+                for part in msg.get("parts", []):
+                    if part.get("type") == "text":
+                        text = part.get("text", "").strip().lower()
+                        if "browse" in text:
+                            return True
+                        if "answer" in text:
+                            return False
+        return False
+    except Exception:
+        return False
+
 # ── call_llm ──────────────────────────────────────────────────────────
 
 def _parse_llm_response(raw: str) -> dict:
@@ -402,15 +589,94 @@ async def call_llm(
     messages: list[dict],
     browser_mgr: Any,
     cancel_token: asyncio.Event | None = None,
+    model_name: str | None = None,
 ) -> dict:
     if cancel_token and cancel_token.is_set():
         return {"tool": "done", "params": {"result": "Cancelled by operator.", "confidence": "low"}}
 
     cfg = browser_mgr.config
+    combined = messages[0]["content"] + "\n\n---\n\n" + messages[1]["content"]
     raw = None
 
-    # Path A: Direct API
-    if cfg.agent_llm_api_key and cfg.agent_llm_api_url:
+    # ── PATH C: OpenCode server (PRIMARY) ─────────────────────────────
+    opencode_url = getattr(cfg, "agent_opencode_url", "http://localhost:4099")
+    try:
+        active_model = model_name or getattr(cfg, "agent_opencode_model", "") or "opencode/big-pickle"
+        server_pass = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
+
+        # Create session via REST
+        session_payload = json.dumps({"model": active_model}).encode("utf-8")
+        session_req = urllib.request.Request(
+            f"{opencode_url}/session",
+            data=session_payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        if server_pass:
+            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
+            session_req.add_header("Authorization", f"Basic {auth_bytes}")
+        with urllib.request.urlopen(session_req, timeout=5) as resp:
+            session_data = json.loads(resp.read())
+        session_id = session_data.get("id")
+        if not session_id:
+            raise RuntimeError(f"OpenCode /session returned no id: {session_data}")
+
+        # Send prompt via REST
+        msg_payload = json.dumps({
+            "role": "user",
+            "parts": [{"type": "text", "text": combined}],
+        }).encode("utf-8")
+        msg_req = urllib.request.Request(
+            f"{opencode_url}/session/{session_id}/message",
+            data=msg_payload,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        if server_pass:
+            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
+            msg_req.add_header("Authorization", f"Basic {auth_bytes}")
+        with urllib.request.urlopen(msg_req, timeout=30) as resp:
+            resp.read()
+
+        # Poll for response
+        get_req = urllib.request.Request(
+            f"{opencode_url}/session/{session_id}/message",
+            method="GET",
+        )
+        if server_pass:
+            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
+            get_req.add_header("Authorization", f"Basic {auth_bytes}")
+
+        for poll_attempt in range(1, 31):
+            await asyncio.sleep(2)
+            if cancel_token and cancel_token.is_set():
+                return {"tool": "done", "params": {"result": "Cancelled by operator.", "confidence": "low"}}
+            with urllib.request.urlopen(get_req, timeout=5) as resp:
+                msgs = json.loads(resp.read())
+            last_text = ""
+            finished = False
+            for msg in msgs:
+                info = msg.get("info", {})
+                if info.get("role") != "assistant":
+                    continue
+                for part in msg.get("parts", []):
+                    if part.get("type") == "text":
+                        last_text = part.get("text", "")
+                    if part.get("type") == "step-finish":
+                        finished = True
+            if last_text and finished:
+                raw = last_text
+                logger.debug("OpenCode agent decision received after %ds", poll_attempt * 2)
+                break
+            if poll_attempt == 30:
+                raise RuntimeError("OpenCode polling timed out after 60s")
+    except Exception as path_c_err:
+        logger.warning("Path C (OpenCode) failed: %s. Trying Path A.", path_c_err)
+        raw = None
+
+    # ── PATH A: Direct API key ────────────────────────────────────────
+    if raw is None and hasattr(cfg, "agent_llm_api_key") and cfg.agent_llm_api_key and \
+       hasattr(cfg, "agent_llm_api_url") and cfg.agent_llm_api_url:
         try:
             payload = {"messages": messages, "max_tokens": 512, "temperature": 0}
             if cfg.agent_llm_model:
@@ -427,27 +693,25 @@ async def call_llm(
             with urllib.request.urlopen(req, timeout=30) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             raw = data["choices"][0]["message"]["content"]
-        except Exception as api_err:
-            logger.warning("Direct API call failed, falling back to browser LLM: %s", api_err)
+        except Exception as path_a_err:
+            logger.warning("Path A (direct API) failed: %s. Falling back to browser LLM.", path_a_err)
             raw = None
-        if raw is not None:
-            return _parse_llm_response(raw)
 
-    # Path B: Browser-automated LLM (fallback)
-    from .browser_manager import BrowserManager  # noqa: avoid circular import
-    combined = messages[0]["content"] + "\n\n---\n\n" + messages[1]["content"]
-    try:
-        result = await browser_mgr.query("auto", combined)
-        if not result.success:
+    # ── PATH B: Browser-automated LLM (fallback) ──────────────────────
+    if raw is None:
+        from .browser_manager import BrowserManager  # noqa: avoid circular import
+        try:
+            result = await browser_mgr.query("auto", combined)
+            if not result.success:
+                return {"tool": "done", "params": {
+                    "result": f"LLM unavailable: {result.error}", "confidence": "low"}}
+            raw = re.sub(r"\n\n\*Session:.*$", "", result.response, flags=re.DOTALL).strip()
+        except Exception as e:
             return {"tool": "done", "params": {
-                "result": f"LLM unavailable: {result.error}", "confidence": "low"}}
-        raw = result.response
-    except Exception as e:
-        return {"tool": "done", "params": {
-            "result": f"LLM call failed: {e}", "confidence": "low"}}
+                "result": f"LLM call failed: {e}", "confidence": "low"}}
 
-    raw = re.sub(r"\n\n\*Session:.*$", "", raw, flags=re.DOTALL).strip()
-    return _parse_llm_response(raw)
+    # ── Parse response ────────────────────────────────────────────────
+    return _parse_llm_response(raw or "")
 
 # ── execute_action ────────────────────────────────────────────────────
 
@@ -779,6 +1043,7 @@ async def web_do(
     cancel_token: asyncio.Event | None = None,
     progress_cb=None,
     max_steps: int | None = None,
+    model_name: str | None = None,
     resume: bool = False,
 ) -> str:
     max_steps = max_steps or browser_mgr.config.agent_max_steps
@@ -791,7 +1056,9 @@ async def web_do(
     async def progress(msg: str) -> None:
         if progress_cb:
             try:
-                await progress_cb(msg)
+                elapsed = int(time.time() - start_time)
+                full_msg = f"{msg}\n   \u23f1\ufe0f {elapsed}s elapsed"
+                await progress_cb(full_msg)
             except Exception:
                 pass
 
@@ -856,12 +1123,27 @@ async def web_do(
             plan_text = "\n".join(f"  {i+1}. {s}" for i, s in enumerate(plan_steps))
             await progress(f"\U0001f4cb **Plan:**\n{plan_text}")
 
-    page = await browser_mgr.get_agent_page()
+    page = await browser_mgr.get_agent_page(objective)
+
+    # Load persistent memory notebook
+    notebook_path = browser_mgr.config.agent_notebook_path
+    notebook = load_notebook(notebook_path)
+    prior = notebook_lookup(notebook, objective, current_url=page.url)
+    notebook_context = ""
+    if prior:
+        notebook_context = (
+            f"\n\nNote: You have previously visited this site or a similar one. "
+            f"Prior result (may be stale): {prior.get('result', '')[:300]}\n"
+            f"URLs that worked: {', '.join(prior.get('good_urls', [])[:3])}\n"
+            f"Last attempted: {prior.get('date', 'unknown')}"
+        )
+        logger.info("Notebook domain match found, prepending context")
 
     trace_entries = []
     current_url = page.url
     outcome = "failed"
 
+    # Save agent context cookies after the run so they persist across starts
     for step in range(step_start, max_steps + 1):
         elapsed = time.time() - start_time
         if elapsed > time_budget:
@@ -883,11 +1165,19 @@ async def web_do(
         block = await detect_block(page)
         if block:
             await progress(f"\U0001f6ab **{STATE_BLOCKED}** \u2014 {block}")
+            screenshot_path = None
+            if browser_mgr.config.agent_screenshots_enabled:
+                screenshot_path = await take_error_screenshot(
+                    page, browser_mgr.config.screenshots_dir, label="blocked"
+                )
             trace_entries.append(f"Step {step}: BLOCK DETECTED \u2014 {block}")
             outcome = "blocked"
             save_trace(traces_dir, trace_entries, objective, outcome)
             save_experience(experience_path, domain or current_url, outcome, block)
-            return build_failure_report(what_succeeded, block, page.url)
+            report = build_failure_report(what_succeeded, block, page.url)
+            if screenshot_path:
+                report += f"\n\n\U0001f4f8 Screenshot: `{screenshot_path}`"
+            return report
 
         adapter = get_adapter(page.url)
         current_site_notes = adapter["notes"] if adapter else site_notes
@@ -939,8 +1229,9 @@ async def web_do(
         messages = build_decision_prompt(
             objective, current_url, title, ax, history,
             step, max_steps, plan_steps, plan_step_idx, current_site_notes,
+            extra_context=notebook_context,
         )
-        action = await call_llm(messages, browser_mgr, cancel_token)
+        action = await call_llm(messages, browser_mgr, cancel_token, model_name=model_name)
 
         tool = action.get("tool", "unknown")
         params = action.get("params", {})
@@ -994,6 +1285,34 @@ async def web_do(
             outcome = "success"
             save_trace(traces_dir, trace_entries, objective, outcome)
             save_experience(experience_path, domain, outcome, None)
+            # Save result to notebook for future runs (keyed by domain)
+            try:
+                good_urls = [s.split("|")[0] for s in seen_states if s.split("|")[0] not in
+                             ("", "about:blank", page.url)]
+                domain_key = "unknown"
+                for url in [page.url] + good_urls:
+                    m = re.search(r'https?://([^/]+)', url)
+                    if m:
+                        domain_key = m.group(1)
+                        break
+                for d in extract_domains_from_objective(objective):
+                    if d not in notebook:
+                        notebook[d] = {
+                            "result": "", "good_urls": [], "confidence": "low",
+                            "steps": 0, "date": "", "timestamp": 0,
+                        }
+                notebook[domain_key] = {
+                    "result": result[:500] if len(result) > 500 else result,
+                    "good_urls": list(dict.fromkeys(good_urls))[:5],
+                    "confidence": confidence,
+                    "steps": step,
+                    "date": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                    "timestamp": time.time(),
+                }
+                save_notebook(notebook_path, notebook)
+                logger.info("Notebook updated for domain: %s", domain_key)
+            except Exception as nb_err:
+                logger.warning("Failed to update notebook: %s", nb_err)
             clear_checkpoint(checkpoint_path)
             return summary
 
@@ -1014,6 +1333,10 @@ async def web_do(
             history.append(f"skill:{skill_name} {json.dumps(skill_args)} \u2192 {log_entry[:100]}")
             trace_entries.append(f"Step {step}: SKILL {skill_name} \u2192 {log_entry[:80]}")
             if log_entry.startswith("ERROR"):
+                if browser_mgr.config.agent_screenshots_enabled:
+                    ss = await take_error_screenshot(page, browser_mgr.config.screenshots_dir, label="action_error")
+                    if ss:
+                        history.append(f"screenshot saved: {ss}")
                 await progress(f"\u26a0\ufe0f Step {step} \u2014 skill error: {log_entry}")
             else:
                 what_succeeded.append(f"Used {skill_name} skill")
@@ -1037,6 +1360,10 @@ async def web_do(
         trace_entries.append(f"Step {step}: {tool} {json.dumps(params)} \u2192 {log_entry[:60]}")
 
         if log_entry.startswith("ERROR"):
+            if browser_mgr.config.agent_screenshots_enabled:
+                ss = await take_error_screenshot(page, browser_mgr.config.screenshots_dir, label="action_error")
+                if ss:
+                    history.append(f"screenshot saved: {ss}")
             await progress(f"\u26a0\ufe0f Step {step} \u2014 {log_entry}")
         elif log_entry == "CANCELLED":
             outcome = "cancelled"
@@ -1054,9 +1381,20 @@ async def web_do(
         await asyncio.sleep(0.2)
 
     failure_msg = f"Reached maximum {max_steps} steps without completing objective"
+    screenshot_path = None
+    if browser_mgr.config.agent_screenshots_enabled:
+        try:
+            screenshot_path = await take_error_screenshot(
+                page, browser_mgr.config.screenshots_dir, label="maxsteps"
+            )
+        except Exception:
+            pass
     trace_entries.append(f"MAX STEPS REACHED \u2014 {max_steps}")
     outcome = "failed"
     save_trace(traces_dir, trace_entries, objective, outcome)
     save_experience(experience_path, domain, outcome, None)
     clear_checkpoint(checkpoint_path)
-    return build_failure_report(what_succeeded, failure_msg, current_url)
+    report = build_failure_report(what_succeeded, failure_msg, current_url)
+    if screenshot_path:
+        report += f"\n\n\U0001f4f8 Screenshot: `{screenshot_path}`"
+    return report

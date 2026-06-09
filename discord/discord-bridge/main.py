@@ -24,7 +24,7 @@ sys.path.append(str(_SCRIPT_DIR.parent.parent))
 import state_manager
 from browser_automation.browser_manager import BrowserManager
 from browser_automation.config import BrowserConfig
-from browser_automation.agent_controller import load_experience, load_checkpoint, web_do
+from browser_automation.agent_controller import load_experience, load_checkpoint, web_do, auto_browse_decision
 
 
 load_dotenv(override=True)
@@ -1330,9 +1330,20 @@ async def slash_web_do(interaction: discord.Interaction, objective: str):
     _cancel_event = asyncio.Event()
     local_cancel = _cancel_event
 
+    status_msg = None
+
     async def send_progress(msg: str):
+        nonlocal status_msg
         try:
-            await interaction.followup.send(msg, ephemeral=False)
+            if status_msg is None:
+                status_msg = await interaction.followup.send(msg, ephemeral=False)
+            else:
+                await status_msg.edit(content=msg)
+        except discord.errors.NotFound:
+            try:
+                status_msg = await interaction.followup.send(msg, ephemeral=False)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -1343,9 +1354,44 @@ async def slash_web_do(interaction: discord.Interaction, objective: str):
                 browser_mgr,
                 cancel_token=local_cancel,
                 progress_cb=send_progress,
+                model_name=MODEL_NAME,
             )
             state_manager.transition_by_response(result, "bridge")
             await _send_long(interaction.followup.send, result)
+
+            # Save agent context cookies for next run
+            if browser_mgr and getattr(browser_mgr.config, "agent_save_cookies", True):
+                if browser_mgr._agent_context is not None:
+                    try:
+                        agent_session_path = browser_mgr.config.sessions_dir / "agent_session.json"
+                        browser_mgr.config.sessions_dir.mkdir(parents=True, exist_ok=True)
+                        await browser_mgr._agent_context.storage_state(path=str(agent_session_path))
+                        log(f"Agent cookies saved to {agent_session_path}")
+                    except Exception as cookie_err:
+                        log(f"Failed to save agent cookies: {cookie_err}")
+
+            # Forward any files downloaded during the agent run
+            try:
+                downloads_dir = Path(browser_mgr.config.downloads_dir)
+                if downloads_dir.exists():
+                    cutoff = time.time() - 300
+                    new_files = [
+                        f for f in downloads_dir.iterdir()
+                        if f.is_file() and f.stat().st_mtime > cutoff
+                        and f.suffix.lower() in (".pdf", ".csv", ".xlsx", ".txt", ".json",
+                                                 ".png", ".jpg", ".jpeg", ".zip")
+                    ]
+                    for dl_file in new_files:
+                        try:
+                            await interaction.followup.send(
+                                f"\U0001f4ce Downloaded file: `{dl_file.name}`",
+                                file=discord.File(str(dl_file))
+                            )
+                            log(f"Forwarded downloaded file: {dl_file}")
+                        except Exception as dl_err:
+                            log(f"Failed to forward file {dl_file.name}: {dl_err}")
+            except Exception as dl_scan_err:
+                log(f"Download forwarding scan failed: {dl_scan_err}")
         except Exception as e:
             log(f"/web-do slash error: {e}")
             try:
@@ -1500,9 +1546,20 @@ async def slash_web_do_resume(interaction: discord.Interaction):
     _cancel_event = asyncio.Event()
     local_cancel = _cancel_event
 
+    status_msg = None
+
     async def send_progress(msg: str):
+        nonlocal status_msg
         try:
-            await interaction.followup.send(msg, ephemeral=False)
+            if status_msg is None:
+                status_msg = await interaction.followup.send(msg, ephemeral=False)
+            else:
+                await status_msg.edit(content=msg)
+        except discord.errors.NotFound:
+            try:
+                status_msg = await interaction.followup.send(msg, ephemeral=False)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -1513,10 +1570,21 @@ async def slash_web_do_resume(interaction: discord.Interaction):
                 browser_mgr,
                 cancel_token=local_cancel,
                 progress_cb=send_progress,
+                model_name=MODEL_NAME,
                 resume=True,
             )
             state_manager.transition_by_response(result, "bridge")
             await _send_long(interaction.followup.send, result)
+
+            if browser_mgr and getattr(browser_mgr.config, "agent_save_cookies", True):
+                if browser_mgr._agent_context is not None:
+                    try:
+                        agent_session_path = browser_mgr.config.sessions_dir / "agent_session.json"
+                        browser_mgr.config.sessions_dir.mkdir(parents=True, exist_ok=True)
+                        await browser_mgr._agent_context.storage_state(path=str(agent_session_path))
+                        log(f"Agent cookies saved to {agent_session_path}")
+                    except Exception as cookie_err:
+                        log(f"Failed to save agent cookies: {cookie_err}")
         except Exception as e:
             log(f"/web-do-resume error: {e}")
             try:
@@ -2296,9 +2364,15 @@ async def on_message(message):
                 local_cancel = _cancel_event
                 objective_str = " ".join(args)
 
+                status_msg = None
+
                 async def send_progress_msg(msg: str):
+                    nonlocal status_msg
                     try:
-                        await message.channel.send(msg)
+                        if status_msg is None:
+                            status_msg = await message.channel.send(msg)
+                        else:
+                            await status_msg.edit(content=msg)
                     except Exception:
                         pass
 
@@ -2314,9 +2388,20 @@ async def on_message(message):
                                 browser_mgr,
                                 cancel_token=local_cancel,
                                 progress_cb=send_progress_msg,
+                                model_name=MODEL_NAME,
                             )
                             state_manager.transition_by_response(result, "bridge")
                             await _send_long(message.channel.send, result)
+
+                            if browser_mgr and getattr(browser_mgr.config, "agent_save_cookies", True):
+                                if browser_mgr._agent_context is not None:
+                                    try:
+                                        agent_session_path = browser_mgr.config.sessions_dir / "agent_session.json"
+                                        browser_mgr.config.sessions_dir.mkdir(parents=True, exist_ok=True)
+                                        await browser_mgr._agent_context.storage_state(path=str(agent_session_path))
+                                        log(f"Agent cookies saved to {agent_session_path}")
+                                    except Exception as cookie_err:
+                                        log(f"Failed to save agent cookies: {cookie_err}")
                         except Exception as e:
                             log(f"/web-do msg error: {e}")
                             await message.channel.send(f"❌ Web agent error: {e}")
@@ -2393,6 +2478,35 @@ async def on_message(message):
 
     if not prompt:
         return
+
+    # ── R4: Auto-browse decision ──────────────────────────────────────
+    if browser_mgr and getattr(browser_mgr.config, "agent_auto_browse_enabled", True):
+        if not message.content.startswith("/"):
+            try:
+                should_browse = await auto_browse_decision(
+                    prompt, browser_mgr, model_name=MODEL_NAME
+                )
+                if should_browse:
+                    log(f"Auto-browse triggered for: {prompt[:60]}")
+                    thinking = await message.channel.send(
+                        "\U0001f50d **Researching...** Let me look that up for you."
+                    )
+                    result = await web_do(
+                        prompt,
+                        browser_mgr,
+                        model_name=MODEL_NAME,
+                    )
+                    await thinking.edit(content=result)
+                    if browser_mgr and browser_mgr._agent_context is not None:
+                        try:
+                            sp = browser_mgr.config.sessions_dir / "agent_session.json"
+                            browser_mgr.config.sessions_dir.mkdir(parents=True, exist_ok=True)
+                            await browser_mgr._agent_context.storage_state(path=str(sp))
+                        except Exception:
+                            pass
+                    return
+            except Exception as auto_err:
+                log(f"Auto-browse failed, falling back to normal response: {auto_err}")
 
     # Check if this is an Antigravity relay command
     if await check_and_handle_relay(prompt, message.channel.send, message.author.id):

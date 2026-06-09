@@ -254,6 +254,17 @@ class BrowserManager:
                 pass
         self.pages.clear()
 
+        # Save provider context cookies before closing contexts
+        if getattr(self.config, "agent_save_cookies", True):
+            for provider, context in list(self.contexts.items()):
+                try:
+                    state_path = self.config.sessions_dir / f"{provider}_session.json"
+                    self.config.sessions_dir.mkdir(parents=True, exist_ok=True)
+                    await context.storage_state(path=str(state_path))
+                    logger.info("[%s] Session cookies saved to %s", provider, state_path)
+                except Exception as save_err:
+                    logger.warning("[%s] Failed to save session cookies: %s", provider, save_err)
+
         # Close all contexts
         for provider, context in list(self.contexts.items()):
             try:
@@ -345,16 +356,45 @@ class BrowserManager:
 
         return self.pages[provider]
 
-    async def get_agent_page(self) -> Page:
-        """Get or create the dedicated agent page for /web-do.
+    async def get_agent_page(self, objective: str = "") -> Page:
+        """Get or create an agent page, reusing an existing provider context
+        when the objective references a known provider domain.
 
-        Uses a separate incognito browser context \u2014 isolated from all provider
-        sessions so agent navigation cannot contaminate chat cookies or state.
+        This avoids login walls: ChatGPT/Claude/Gemini/DeepSeek sessions are
+        already authenticated in their dedicated contexts.  Unknown domains
+        get a clean incognito context (or a saved agent session if available).
         """
         if self.browser is None or not self.browser.is_connected:
             await self.stop()
             await self.start()
 
+        # Map provider domains to their existing contexts
+        provider_map = {
+            "chatgpt.com": "chatgpt",
+            "chat.openai.com": "chatgpt",
+            "claude.ai": "claude",
+            "gemini.google.com": "gemini",
+            "chat.deepseek.com": "deepseek",
+        }
+
+        # Check if the objective mentions a known provider domain
+        objective_lower = objective.lower()
+        reuse_provider = None
+        for domain, provider in provider_map.items():
+            if domain in objective_lower:
+                reuse_provider = provider
+                break
+
+        if reuse_provider and reuse_provider in self.contexts:
+            context = self.contexts[reuse_provider]
+            page = await context.new_page()
+            from .stealth import apply_stealth
+            await apply_stealth(page)
+            await page.bring_to_front()
+            logger.info("Agent page created in %s context (reuse)", reuse_provider)
+            return page
+
+        # Fall back to the dedicated incognito / saved-session agent context
         if self._agent_context is None:
             storage_state_path = self.config.sessions_dir / "agent_session.json"
             storage_kwargs = {}
@@ -377,7 +417,7 @@ class BrowserManager:
             from .stealth import apply_stealth
             await apply_stealth(self._agent_page)
             await self._agent_page.bring_to_front()
-            logger.info("Agent page created (connected=%s)", self.browser.is_connected)
+            logger.info("Agent page created in incognito context")
 
         return self._agent_page
 
@@ -387,7 +427,7 @@ class BrowserManager:
             await self.stop()
             await self.start()
 
-        page = await self.get_agent_page()
+        page = await self.get_agent_page(url)
 
         try:
             logger.info("web_do_login: navigating to %s", url)

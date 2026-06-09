@@ -88,6 +88,33 @@ class BrowserConfig:
     """Model string sent in request body.  Leave empty to let endpoint use default.
     AGENT_LLM_MODEL"""
 
+    # ── Agent OpenCode / memory / screenshots ────────────────────────────
+    agent_opencode_url: str = "http://localhost:4099"
+    """OpenCode server URL for agent LLM decisions. AGENT_OPENCODE_URL"""
+
+    agent_opencode_model: str = ""
+    """Model for agent decisions via OpenCode. Empty = use MODEL_NAME from main.py.
+    AGENT_OPENCODE_MODEL"""
+
+    agent_notebook_path: Path = field(
+        default_factory=lambda: _SCRIPT_DIR / "sessions" / "agent_notebook.json",
+    )
+    """Path to persistent memory notebook for the agent. AGENT_NOTEBOOK_PATH"""
+
+    agent_save_cookies: bool = True
+    """Auto-save agent context cookies after every web_do() run. AGENT_SAVE_COOKIES"""
+
+    agent_screenshots_enabled: bool = True
+    """Take screenshot on agent error/block and include path in report. AGENT_SCREENSHOTS"""
+
+    agent_auto_browse_enabled: bool = True
+    """When True, the bot auto-decides whether to answer or browse for each user
+    message, without requiring /web-do. AGENT_AUTO_BROWSE"""
+
+    agent_auto_browse_model: str = ""
+    """Model for the browse-vs-answer decision call. Empty = same as model_name.
+    AGENT_AUTO_BROWSE_MODEL"""
+
     # ------------------------------------------------------------------
     # Construction helpers
     # ------------------------------------------------------------------
@@ -160,6 +187,13 @@ class BrowserConfig:
             agent_llm_api_key=os.environ.get("AGENT_LLM_API_KEY", ""),
             agent_llm_api_url=os.environ.get("AGENT_LLM_API_URL", ""),
             agent_llm_model=os.environ.get("AGENT_LLM_MODEL", ""),
+            agent_opencode_url=os.environ.get("AGENT_OPENCODE_URL", cls.agent_opencode_url),
+            agent_opencode_model=os.environ.get("AGENT_OPENCODE_MODEL", cls.agent_opencode_model),
+            agent_notebook_path=_path("AGENT_NOTEBOOK_PATH", cls.agent_notebook_path),
+            agent_save_cookies=_bool("AGENT_SAVE_COOKIES", cls.agent_save_cookies),
+            agent_screenshots_enabled=_bool("AGENT_SCREENSHOTS", cls.agent_screenshots_enabled),
+            agent_auto_browse_enabled=_bool("AGENT_AUTO_BROWSE", cls.agent_auto_browse_enabled),
+            agent_auto_browse_model=os.environ.get("AGENT_AUTO_BROWSE_MODEL", cls.agent_auto_browse_model),
         )
 
         logger.debug("Loaded BrowserConfig from environment: %s", config)
