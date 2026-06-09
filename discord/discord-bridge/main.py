@@ -2479,34 +2479,37 @@ async def on_message(message):
     if not prompt:
         return
 
-    # ── R4: Auto-browse decision ──────────────────────────────────────
+    # ── R4: Auto-browse ──────────────────────────────────────────────
+    # All non-command user messages (DM or @mention) auto-trigger web research.
+    # No decision gate — the user's intent to ask the bot IS the trigger.
+    # If web_do fails, falls through to normal OpenCode response.
     if browser_mgr and getattr(browser_mgr.config, "agent_auto_browse_enabled", True):
         if not message.content.startswith("/"):
+            log(f"Auto-browse triggered for: {prompt[:60]}")
+            thinking = await message.channel.send(
+                "\U0001f50d **Researching...** Let me look that up for you."
+            )
             try:
-                should_browse = await auto_browse_decision(
-                    prompt, browser_mgr, model_name=MODEL_NAME
+                result = await web_do(
+                    prompt,
+                    browser_mgr,
+                    model_name=MODEL_NAME,
                 )
-                if should_browse:
-                    log(f"Auto-browse triggered for: {prompt[:60]}")
-                    thinking = await message.channel.send(
-                        "\U0001f50d **Researching...** Let me look that up for you."
-                    )
-                    result = await web_do(
-                        prompt,
-                        browser_mgr,
-                        model_name=MODEL_NAME,
-                    )
-                    await thinking.edit(content=result)
-                    if browser_mgr and browser_mgr._agent_context is not None:
-                        try:
-                            sp = browser_mgr.config.sessions_dir / "agent_session.json"
-                            browser_mgr.config.sessions_dir.mkdir(parents=True, exist_ok=True)
-                            await browser_mgr._agent_context.storage_state(path=str(sp))
-                        except Exception:
-                            pass
-                    return
+                await thinking.edit(content=result)
+                if browser_mgr and browser_mgr._agent_context is not None:
+                    try:
+                        sp = browser_mgr.config.sessions_dir / "agent_session.json"
+                        browser_mgr.config.sessions_dir.mkdir(parents=True, exist_ok=True)
+                        await browser_mgr._agent_context.storage_state(path=str(sp))
+                    except Exception:
+                        pass
+                return
             except Exception as auto_err:
                 log(f"Auto-browse failed, falling back to normal response: {auto_err}")
+                try:
+                    await thinking.edit(content=f"\u26a0\ufe0f Research failed, answering normally...")
+                except Exception:
+                    pass
 
     # Check if this is an Antigravity relay command
     if await check_and_handle_relay(prompt, message.channel.send, message.author.id):
