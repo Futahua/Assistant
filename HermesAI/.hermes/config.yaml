@@ -237,11 +237,12 @@ display:
     telegram:
       streaming: true
     discord:
-      streaming: false
-      tool_progress: off
-      interim_assistant_messages: false
-      long_running_notifications: false
-      busy_ack_detail: false
+      streaming: true
+      tool_progress: all
+      interim_assistant_messages: true
+      tool_preview_length: 40
+      long_running_notifications: true
+      busy_ack_detail: true
   runtime_footer:
     enabled: false
     fields:
@@ -534,6 +535,7 @@ platform_toolsets:
   - kanban
   - memory
   - messaging
+  - opencode_relay
   - session_search
   - skills
   - terminal

@@ -23,12 +23,12 @@ from playwright.async_api import async_playwright
 async def main():
     if len(sys.argv) < 2:
         print("Usage: python run_login.py <provider>")
-        print("Providers: chatgpt, claude, gemini")
+        print("Providers: chatgpt, claude, gemini, deepseek")
         sys.exit(1)
         
     provider = sys.argv[1].lower().strip()
-    if provider not in ["chatgpt", "claude", "gemini"]:
-        print(f"Error: Invalid provider '{provider}'. Choose chatgpt, claude, or gemini.")
+    if provider not in ["chatgpt", "claude", "gemini", "deepseek"]:
+        print(f"Error: Invalid provider '{provider}'. Choose chatgpt, claude, gemini, or deepseek.")
         sys.exit(1)
         
     cfg = BrowserConfig.load_from_env()

@@ -1,0 +1,5 @@
+🟢 **Task complete** (confidence: high)
+
+The current Wikipedia featured article is 'Rodents'.
+
+*Visited 2 page(s) in 2 step(s), 64s elapsed*

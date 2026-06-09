@@ -1,98 +1,234 @@
 # Assistant Bot Network: Handoff & User Manual
 
-Welcome to your personal AI development network! This network brings together three specialized AI assistants inside Discord to help write, run, test, and debug code right from your chat workspace.
+This is the user-facing manual for the local Discord assistant network.
 
----
+For the code-verified technical workflow, see `CURRENT-WORKFLOW.md`. If this manual and `CURRENT-WORKFLOW.md` ever disagree, trust `CURRENT-WORKFLOW.md` first and then re-check the code.
 
-## 1. Meet Your Assistant Team
+## 1. Runtime Components
 
-You have three distinct AI helpers at your disposal. They work side-by-side in your Discord channel:
+The current stack has four local runtime components:
 
-### 🤖 Im Minkook (Hermes Gateway)
-* **Who she is:** Your high-capability orchestrator and project executor.
-* **What she does:** Hermes is designed for multi-step programming tasks. She can write complex programs, run terminal commands inside isolated virtual environments, manage local files, search the web, and even coordinate subagents.
-* **How to talk to her:** Mention her (`@Im Minkook`) or send her a direct message (DM).
+| Component | What it does | Primary entrypoint |
+|---|---|---|
+| Im Minkook / Hermes Gateway | Planning, orchestration, tools, memory, and Discord gateway routing. | `hermes_cli.main gateway run` |
+| RoketPunchaBluu / Bridge | Local OpenCode execution, browser LLM automation, Antigravity relay, and Hermes prompt file watcher. | `discord/discord-bridge/main.py` |
+| OpenClaw / FASHION | Fast Cerebras-backed assistant with browser automation fallback. | `discord/discord-openclaw/main.py` |
+| Desktop Action Layer | Drives the Antigravity desktop app through Chromium DevTools CDP. | `discord/desktop_action_layer.py` |
 
-### ⚡ OpenClaw
-* **Who he is:** A fast, direct chat companion.
-* **What he does:** Powered by Cerebras (super fast) or OpenRouter (flexible), OpenClaw is perfect for quick explanations, syntax queries, and coding ideas.
-* **How to talk to him:** Just type directly in the designated channel (no mention needed) or use his slash commands.
+## 2. Start And Stop
 
-### 🔗 RoketPunchaBluu (Bridge Bot)
-* **Who she is:** Your interactive bridge to local execution.
-* **What she does:** She connects your Discord channel directly to **OpenCode** (a local server running on your computer), allowing you to run code locally and return the results directly to chat.
-* **How to talk to her:** Type directly in the designated channel or mention her.
+Run from PowerShell:
 
----
-
-## 2. Quick-Start Guide (Running the Bots)
-
-All the control files are stored in `D:\LapSlop brotherhood\Programs\Assistant\`.
-
-### How to Start the Team
-1. Open **PowerShell** (search for it in the Windows Start menu).
-2. Run this command to start all three bots:
-   ```powershell
-   powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord-bridge\start_all.ps1"
-   ```
-3. You will see confirmation text:
-   ```text
-   === Starting all bots ===
-     -> Im Minkook (Gateway) started
-     -> RoketPunchaBluu (Bridge) started
-     -> OpenClaw started
-   ```
-
-### How to Stop the Team
-When you are done coding and want to turn off the bots, run:
 ```powershell
-powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord-bridge\start_all.ps1" -Stop
+powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord\discord-bridge\start_all.ps1"
 ```
 
-### How to Reconfigure or Update Keys
-If an API key expires, or you want to configure a new Discord bot token, run the setup helper:
+Stop everything:
+
 ```powershell
-powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord-bridge\setup_helper.ps1"
+powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord\discord-bridge\start_all.ps1" -Stop
 ```
-*Simply follow the on-screen prompts to update keys or check dependencies.*
 
----
+Restart one component:
 
-## 3. Interaction & Commands Guide
+```powershell
+powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord\discord-bridge\start_all.ps1" -Bot Bridge
+powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord\discord-bridge\start_all.ps1" -Bot OpenClaw
+powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord\discord-bridge\start_all.ps1" -Bot Gateway
+```
 
-### OpenClaw Commands
-* `/openclaw-model` — Change the AI model OpenClaw is using. If a model starts running slowly or gets deprecated, use this to switch to a different provider.
+Keep watch and restart crashed components:
 
-### Bridge Bot Commands
-* `/bridge-model` — Switch the local execution model (defaults to `opencode/big-pickle`).
+```powershell
+powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord\discord-bridge\start_all.ps1" -Monitor
+```
 
-### Hermes Gateway Features
-* **Web UI Access:** Hermes has a visual dashboard. You can access it by opening your browser and visiting `http://127.0.0.1:9119/sessions`.
-* **Dynamic Soul:** You can shape Hermes's behavior by modifying the soul file located at `D:\LapSlop brotherhood\Programs\Assistant\HermesAI\.hermes\SOUL.md`.
+## 3. How To Use The Bots
 
----
+### Hermes Gateway
 
-## 4. Troubleshooting Checklist
+Use Im Minkook for planning, research, multi-step work, and tool orchestration.
 
-If something isn't working as expected, here are the most common solutions:
+Typical trigger:
 
-### Problem 1: A bot is showing "Offline" in Discord
-* **Fix:** The background process might have crashed or was closed. Run the startup script again to bring them back online:
-  ```powershell
-  powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord-bridge\start_all.ps1"
-  ```
+```text
+@Im Minkook explain/fix/build ...
+```
 
-### Problem 2: API Keys failed or "Quota Exceeded" errors
-* **Fix:** Open the configuration helper to replace or verify your keys:
-  ```powershell
-  powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord-bridge\setup_helper.ps1"
-  ```
-  Choose **`[4] Configure All 3 Bots`** or select a specific bot to update its credentials.
+Hermes normally requires a mention in server channels. DMs are handled by the gateway directly.
 
-### Problem 3: A bot is online but not responding to messages
-* **Fix:** Ensure **Message Content Intent** is enabled:
-  1. Go to the [Discord Developer Portal](https://discord.com/developers/applications).
-  2. Select your bot.
-  3. Navigate to the **Bot** tab on the left.
-  4. Scroll down to **Privileged Gateway Intents** and ensure **Message Content Intent** is toggled **ON** (Blue).
-  5. Save changes and restart the bot.
+### RoketPunchaBluu Bridge
+
+Use RoketPunchaBluu for local execution, OpenCode, browser LLM automation, and Antigravity relay.
+
+Useful commands:
+
+```text
+/opencode prompt: write or modify code
+/bridge-model
+/status
+/session action:new
+/session action:status
+/session action:show
+/web-llm provider:deepseek prompt: your prompt
+/chatgpt prompt: your prompt
+/claude prompt: your prompt
+/gemini prompt: your prompt
+/deepseek prompt: your prompt
+/login provider:deepseek
+/verify provider:deepseek
+/new-chat provider:deepseek
+/invalidate provider:deepseek
+/web-session action:list provider:deepseek
+/web-status
+/antigravity-status
+/antigravity-history
+/antigravity-new-chat
+/antigravity-model
+/status-turn
+/reset-turn
+```
+
+Bridge also responds to DMs, direct mentions, and `/opencode` text prefixes.
+
+### OpenClaw
+
+Use OpenClaw for fast model responses through Cerebras, with browser automation fallback.
+
+Useful commands:
+
+```text
+/openclaw prompt: your prompt
+/openclaw-model
+/web-llm provider:auto prompt: your prompt
+/deepseek prompt: your prompt
+/login provider:deepseek
+/verify provider:deepseek
+/status
+/session action:new
+/status-turn
+/reset-turn
+```
+
+## 4. Browser LLM Automation
+
+Current browser providers:
+
+```text
+gemini
+deepseek
+chatgpt
+claude
+```
+
+Manual login opens a visible Chromium window on the host machine and saves session state to:
+
+```text
+D:\LapSlop brotherhood\Programs\Assistant\discord\browser_automation\sessions
+```
+
+DeepSeek login:
+
+```text
+/login provider:deepseek
+```
+
+Then verify:
+
+```text
+/verify provider:deepseek
+```
+
+Then query:
+
+```text
+/deepseek prompt: your prompt
+```
+
+Known caveat: use slash `/login provider:deepseek`. Older text-command fallbacks such as `/web-llm-login deepseek` still reject DeepSeek in current code.
+
+## 5. Antigravity Relay
+
+Bridge accepts Antigravity requests and writes them to relay files under `D:\LapSlop brotherhood\Programs\Assistant\discord`.
+
+The Desktop Action Layer polls the relay once per second and controls the Antigravity desktop app through its DevTools port.
+
+Use:
+
+```text
+antigravity your command here
+/antigravity-status
+/antigravity-history
+/antigravity-new-chat
+/antigravity-model
+```
+
+Only the hardcoded whitelisted Discord user ID in Bridge can run Antigravity relay commands.
+
+## 6. Troubleshooting
+
+### Bot Offline
+
+Restart the stack:
+
+```powershell
+powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord\discord-bridge\start_all.ps1"
+```
+
+### Bot Online But Silent
+
+Check:
+
+- Discord Message Content Intent is enabled.
+- The message is in an allowed channel.
+- The bot was mentioned if the bot requires mentions.
+- The shared turn state is not stuck.
+
+Reset turn state:
+
+```text
+/reset-turn
+```
+
+Check turn state:
+
+```text
+/status-turn
+```
+
+### Browser LLM Says Login Required
+
+Run:
+
+```text
+/login provider:deepseek
+/verify provider:deepseek
+```
+
+Replace `deepseek` with `gemini`, `chatgpt`, or `claude` as needed.
+
+### OpenCode Fails
+
+Check that the OpenCode server is running on port `4099`. The Bridge startup script starts it and verifies `POST /session`.
+
+Do not point `OPENCODE_EXE` at the npm shell script. It must point at the native Windows `opencode.exe`.
+
+### Do Not Kill All Python
+
+The stack uses several `python.exe` processes, often paired as a venv launcher and spawned worker. Stop by command-line pattern or use `start_all.ps1 -Stop`.
+
+### Memory Looks Wrong
+
+Check `HERMES_HOME`. Bridge/OpenClaw default to:
+
+```text
+D:\LapSlop brotherhood\Programs\HermesAI\.hermes
+```
+
+Some WebUI scripts set:
+
+```text
+%LOCALAPPDATA%\hermes
+```
+
+If Gateway/WebUI and Bridge/OpenClaw disagree about memory, this is the first thing to verify.

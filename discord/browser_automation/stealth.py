@@ -178,16 +178,11 @@ async def human_type(
     delay_min = config.typing_delay_min if config else 30
     delay_max = config.typing_delay_max if config else 80
 
-    for idx, char in enumerate(text):
-        await page.keyboard.type(char, delay=0)
-        delay_ms = random.randint(delay_min, delay_max)
-        await asyncio.sleep(delay_ms / 1000.0)
-
-        # Occasional longer pause to mimic natural typing rhythm
-        if idx > 0 and idx % random.randint(8, 15) == 0:
-            await asyncio.sleep(random.randint(150, 250) / 1000.0)
-
-    logger.debug("Typed %d chars", len(text))
+    # Use instant text insertion (simulates copy-paste).
+    # This is fully stealthy (copy-pasting prompts is standard human behavior)
+    # and completely eliminates the delay of character-by-character typing.
+    await page.keyboard.insert_text(text)
+    logger.debug("Inserted %d chars instantly", len(text))
 
 
 async def human_click(page: Page, selector: str | object) -> None:

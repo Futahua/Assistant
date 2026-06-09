@@ -376,3 +376,21 @@ class ChatGPTAdapter(ChatAdapter):
             logger.warning("Input field did not reappear after starting new chat")
         else:
             logger.info("New conversation ready")
+
+    async def extract_history(self, page: Page) -> list[dict]:
+        """Extract the full conversation history from ChatGPT."""
+        logger.info("Extracting conversation history from ChatGPT...")
+        locator = page.locator('[data-message-author-role]')
+        count = await locator.count()
+        history = []
+        for i in range(count):
+            el = locator.nth(i)
+            role = await el.get_attribute("data-message-author-role")
+            content = await self._extract_markdown(page, '[data-message-author-role]', target_index=i)
+            if role and content:
+                history.append({
+                    "role": "user" if role == "user" else "assistant",
+                    "content": content.strip()
+                })
+        return history
+

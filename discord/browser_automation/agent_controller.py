@@ -1,0 +1,1062 @@
+"""Agentic browser controller — AX-tree-driven web agent for /web-do."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import re
+import time
+import urllib.request
+import urllib.error
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+# ── State constants ───────────────────────────────────────────────────
+
+STATE_STARTING = "Starting"
+STATE_NAVIGATING = "Navigating"
+STATE_SEARCHING = "Searching"
+STATE_READING = "Reading page"
+STATE_EXTRACTING = "Extracting content"
+STATE_THINKING = "Planning next step"
+STATE_BLOCKED = "Blocked"
+STATE_COMPLETED = "Completed"
+STATE_FAILED = "Failed"
+STATE_CANCELLED = "Cancelled"
+
+# ── Experience note helpers ───────────────────────────────────────────
+
+def load_experience(path: Path, domain: str) -> dict | None:
+    try:
+        if not path.exists():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data.get(domain)
+    except Exception:
+        return None
+
+def save_experience(path: Path, domain: str, outcome: str, block_type: str | None) -> None:
+    if outcome not in ("success", "blocked", "failed", "cancelled"):
+        return
+    try:
+        data = {}
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+        entry = data.get(domain, {
+            "success_count": 0, "failure_count": 0,
+            "block_types": [], "last_seen": "",
+        })
+        if outcome == "success":
+            entry["success_count"] = entry.get("success_count", 0) + 1
+        else:
+            entry["failure_count"] = entry.get("failure_count", 0) + 1
+        if block_type and block_type not in entry.get("block_types", []):
+            entry.setdefault("block_types", []).append(block_type)
+        entry["last_seen"] = time.strftime("%Y-%m-%d")
+        entry["last_outcome"] = outcome
+        data[domain] = entry
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception as e:
+        logger.warning("Failed to save experience notes: %s", e)
+
+# ── Checkpoint helpers ────────────────────────────────────────────────
+
+def save_checkpoint(path: Path, state: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, default=str), encoding="utf-8")
+        logger.debug("Checkpoint saved: step %s", state.get("step"))
+    except Exception as e:
+        logger.warning("Failed to save checkpoint: %s", e)
+
+def load_checkpoint(path: Path) -> dict | None:
+    try:
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+
+def clear_checkpoint(path: Path) -> None:
+    try:
+        if path.exists():
+            path.unlink()
+    except Exception as e:
+        logger.warning("Failed to clear checkpoint: %s", e)
+
+# ── Trace helpers ─────────────────────────────────────────────────────
+
+def save_trace(traces_dir: Path, trace_entries: list[str], objective: str, outcome: str) -> str:
+    try:
+        traces_dir.mkdir(parents=True, exist_ok=True)
+        timestamp = time.strftime("%Y%m%d_%H%M%S")
+        filename = f"agent_trace_{timestamp}.txt"
+        path = traces_dir / filename
+        lines = [
+            f"OBJECTIVE: {objective}",
+            f"OUTCOME: {outcome}",
+            f"TIMESTAMP: {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            f"STEPS: {len(trace_entries)}",
+            "=" * 60,
+            "",
+        ]
+        lines.extend(trace_entries)
+        path.write_text("\n".join(lines), encoding="utf-8")
+        logger.info("Trace saved to %s", path)
+        return str(path)
+    except Exception as e:
+        logger.warning("Failed to save trace: %s", e)
+        return ""
+
+# ── inject_refs ───────────────────────────────────────────────────────
+
+async def inject_refs(page: Any) -> None:
+    """Stamp data-agent-ref=\"eN\" on every visible interactive DOM element."""
+    js = """
+    const selectors = [
+      'button', 'a[href]', 'input:not([type="hidden"])', 'textarea', 'select',
+      '[role="button"]', '[role="link"]', '[role="textbox"]', '[role="combobox"]',
+      '[role="searchbox"]', '[role="checkbox"]', '[role="radio"]', '[role="tab"]',
+      '[role="menuitem"]', '[role="switch"]'
+    ];
+    let counter = 1;
+    const seen = new Set();
+    for (const sel of selectors) {
+      for (const el of document.querySelectorAll(sel)) {
+        if (seen.has(el)) continue;
+        seen.add(el);
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          el.setAttribute('data-agent-ref', 'e' + counter);
+          counter++;
+        }
+      }
+    }
+    """
+    await page.evaluate(js)
+
+# ── extract_accessibility_tree ────────────────────────────────────────
+
+async def extract_accessibility_tree(page: Any) -> str:
+    """Return compact page representation for LLM decision."""
+    element_data = await page.evaluate("""
+        () => Array.from(document.querySelectorAll('[data-agent-ref]')).map(el => ({
+            ref: el.getAttribute('data-agent-ref'),
+            tag: el.tagName.toLowerCase(),
+            role: el.getAttribute('role') || el.tagName.toLowerCase(),
+            name: (el.getAttribute('aria-label') || el.textContent || '').trim().slice(0, 80),
+            placeholder: el.getAttribute('placeholder') || '',
+            value: (el.value || '').slice(0, 40),
+        }))
+    """)
+    heading_data = await page.evaluate("""
+        () => Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6')).map(h => ({
+            level: h.tagName,
+            text: h.textContent.trim().slice(0, 100)
+        }))
+    """)
+    title = await page.title()
+    url = page.url
+    lines = [f"URL: {url}", f"Title: {title}", ""]
+    for h in heading_data:
+        lines.append(f"heading: {h['text']}")
+    count = 0
+    for el in element_data:
+        name = el.get("name", "")
+        placeholder = el.get("placeholder", "")
+        value = el.get("value", "")
+        if not name and not placeholder and not value:
+            continue
+        if count >= 150:
+            remaining = len(element_data) - count
+            lines.append(f"[...{remaining} more elements not shown]")
+            break
+        label = name or placeholder or value
+        lines.append(f"[{el['ref']}] {el['role']}: {label}")
+        count += 1
+    return "\n".join(lines)
+
+# ── extract_page_content ──────────────────────────────────────────────
+
+async def extract_page_content(page: Any) -> str:
+    """Pull readable article/product/result text."""
+    url = page.url
+    text = ""
+    try:
+        text = await page.locator("main, article, [role='main']").first.inner_text(timeout=5000)
+    except Exception:
+        try:
+            text = await page.locator("body").inner_text(timeout=5000)
+        except Exception:
+            text = "[Could not extract page content]"
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    if len(text) > 4000:
+        text = text[:4000] + "\n[...truncated \u2014 use scroll + extract for more]"
+    return f"URL: {url}\n\n{text}"
+
+# ── build_decision_prompt ─────────────────────────────────────────────
+
+def build_decision_prompt(
+    objective: str,
+    url: str,
+    title: str,
+    ax_snapshot: str,
+    history: list[str],
+    step: int,
+    max_steps: int,
+    plan_steps: list[str] | None = None,
+    current_plan_step: int = 0,
+    site_notes: str = "",
+) -> list[dict]:
+    system = (
+        "You are a web navigation agent controlling a real browser via Playwright.\n"
+        "Complete the objective by issuing one action at a time.\n\n"
+        "Rules:\n"
+        "- Respond with ONLY a JSON object. No explanation, no markdown, no extra text.\n"
+        "- Every response must be exactly one JSON object.\n\n"
+        "Available browser actions:\n"
+        '  {"tool": "navigate", "params": {"url": "https://..."}}\n'
+        '  {"tool": "click", "params": {"ref": "e3"}}\n'
+        '  {"tool": "type", "params": {"ref": "e5", "text": "search query"}}\n'
+        '  {"tool": "type_and_submit", "params": {"ref": "e5", "text": "query"}}\n'
+        '  {"tool": "scroll", "params": {"direction": "down", "amount": 500}}\n'
+        '  {"tool": "extract", "params": {}}\n'
+        '  {"tool": "done", "params": {"result": "final answer here", "confidence": "high|medium|low"}}\n\n'
+        "Available skills (pre-built reliable workflows \u2014 prefer over raw actions for these tasks):\n"
+        '  {"tool": "skill", "params": {"name": "search_google", "args": {"query": "..."}}}\n'
+        '  {"tool": "skill", "params": {"name": "open_url", "args": {"url": "..."}}}\n'
+        '  {"tool": "skill", "params": {"name": "extract_main_content", "args": {}}}\n'
+        '  {"tool": "skill", "params": {"name": "find_text_on_page", "args": {"query": "..."}}}\n'
+        '  {"tool": "skill", "params": {"name": "click_search_result", "args": {"index": 0}}}\n'
+        '  {"tool": "skill", "params": {"name": "extract_product_info", "args": {}}}\n'
+        '  {"tool": "skill", "params": {"name": "scroll_and_find", "args": {"text": "..."}}}\n\n'
+        "Rules:\n"
+        "- Use type_and_submit for search boxes.\n"
+        "- Use skill search_google instead of manually navigating Google and typing.\n"
+        "- Use skill extract_product_info on product pages instead of raw extract.\n"
+        "- Use done when objective is met. Set confidence: high (direct source), medium (inferred), low (blocked/partial).\n"
+        "- If blocked (CAPTCHA, login wall, error page), use done immediately.\n"
+        "- If the same page state repeats twice, use done.\n"
+        "- Use step_complete only when instructed by a plan step above.\n"
+        '  {"tool": "step_complete", "params": {}}\n'
+    )
+    if site_notes:
+        system += f"\nKnown about the target site: {site_notes}\n"
+
+    history_formatted = "\n".join(
+        f"{i+1}. {entry}" for i, entry in enumerate(history[-10:])
+    ) or "None yet."
+
+    plan_section = ""
+    if plan_steps:
+        arrow = "\u2192 "
+        plan_section = (
+            f"\nTask plan:\n"
+            + "\n".join(f"  {arrow if i == current_plan_step else '  '}{i+1}. {s}"
+                        for i, s in enumerate(plan_steps))
+            + f"\nCurrently on step {current_plan_step + 1}. "
+            f"Issue step_complete when this plan step is done.\n"
+        )
+
+    user = (
+        f"Objective: {objective}\n"
+        f"\nStep {step} of {max_steps}"
+        f"{plan_section}"
+        f"\nCurrent URL: {url}"
+        f"\nPage title: {title}"
+        f"\n\nPage elements:\n{ax_snapshot}"
+        f"\n\nPrevious actions:\n{history_formatted}"
+        f"\n\nWhat is the next action?"
+    )
+    return [
+        {"role": "system", "content": system},
+        {"role": "user", "content": user},
+    ]
+
+# ── classify_failure ──────────────────────────────────────────────────
+
+def classify_failure(error_str: str, page_url: str) -> tuple[str, str, bool]:
+    url_lower = page_url.lower()
+    err_lower = error_str.lower()
+
+    if "cloudflare" in url_lower or "cf-chl" in url_lower:
+        return ("Cloudflare bot protection blocked access",
+                "Try again in 30\u201360 seconds \u2014 Cloudflare challenges often clear on retry", True)
+    if "captcha" in url_lower or "captcha" in err_lower:
+        return ("CAPTCHA challenge detected \u2014 human verification required",
+                "Cannot proceed automatically", False)
+    if "challenge" in url_lower:
+        return ("Browser challenge page (anti-bot)",
+                "Retry once \u2014 if persistent this site actively blocks automation", True)
+    if "login" in url_lower or "signin" in url_lower or "auth" in url_lower:
+        return ("Page requires login",
+                "Use /web-do-login <url> to save credentials first", False)
+    if "timeout" in err_lower:
+        return ("Page took too long to respond",
+                "Retry \u2014 this is likely a temporary slowdown", True)
+    if "404" in page_url or "not found" in err_lower:
+        return ("Page not found",
+                "Check the URL or try a different search query", False)
+    if "ref" in err_lower and "not found" in err_lower:
+        return ("Target element disappeared from page mid-interaction",
+                "Retry \u2014 the page likely updated or navigated unexpectedly", True)
+    if "stuck" in err_lower or "loop" in err_lower:
+        return ("Agent stuck \u2014 same page state repeated",
+                "Retry with a more specific objective or a direct starting URL", True)
+    if "max" in err_lower and "step" in err_lower:
+        return ("Task too complex for step budget",
+                "Break the objective into smaller sub-tasks", True)
+    if "time budget" in err_lower:
+        return ("Time budget exceeded",
+                "Retry on a faster network or increase BROWSER_AGENT_TIME_BUDGET", True)
+    return ("Unexpected error during browsing",
+            "Retry once \u2014 if it persists the site may be unsupported", True)
+
+# ── build_failure_report ──────────────────────────────────────────────
+
+def build_failure_report(what_succeeded: list[str], failure: str, page_url: str) -> str:
+    reason, recommendation, retry = classify_failure(failure, page_url)
+    succeeded_text = (
+        "\n".join(f"  \u2022 {s}" for s in what_succeeded)
+        if what_succeeded
+        else "  Nothing \u2014 failed before completing any step"
+    )
+    retry_text = (
+        f"**Yes** \u2014 {recommendation}" if retry
+        else f"**No** \u2014 {recommendation}"
+    )
+    return (
+        f"**What worked:**\n{succeeded_text}\n\n"
+        f"**What failed:**\n  {failure}\n\n"
+        f"**Why:**\n  {reason}\n\n"
+        f"**Worth retrying?**\n  {retry_text}"
+    )
+
+# ── detect_block ──────────────────────────────────────────────────────
+
+async def detect_block(page: Any) -> str | None:
+    try:
+        url = page.url.lower()
+    except Exception:
+        return None
+    if "cloudflare" in url or "cf-chl" in url:
+        return "Cloudflare bot protection"
+    if "captcha" in url:
+        return "CAPTCHA challenge"
+    if "challenge" in url:
+        return "Browser challenge page"
+    block_selectors = {
+        "#challenge-running": "Cloudflare challenge (JS)",
+        "#challenge-stage": "Cloudflare challenge (stage)",
+        "text=Verify you are human": "Human verification prompt",
+        "text=Access denied": "Access denied",
+        "text=Please enable JavaScript": "JavaScript required page",
+    }
+    for selector, label in block_selectors.items():
+        try:
+            if await page.locator(selector).count() > 0:
+                return label
+        except Exception:
+            continue
+    if any(kw in url for kw in ("login", "signin", "accounts.google.com")):
+        try:
+            if await page.locator("[data-agent-ref]").count() == 0:
+                return "Login wall with no visible form elements"
+        except Exception:
+            pass
+    return None
+
+# ── call_llm ──────────────────────────────────────────────────────────
+
+def _parse_llm_response(raw: str) -> dict:
+    raw = re.sub(r"^```(?:json)?\s*", "", raw.strip())
+    raw = re.sub(r"\s*```$", "", raw.strip())
+    raw = raw.strip()
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and "tool" in parsed:
+            return parsed
+    except Exception:
+        pass
+    match = re.search(r"\{.*?\}", raw, re.DOTALL)
+    if match:
+        try:
+            parsed = json.loads(match.group())
+            if isinstance(parsed, dict) and "tool" in parsed:
+                return parsed
+        except Exception:
+            pass
+    return {"tool": "done", "params": {
+        "result": f"Agent received unparseable response: {raw[:300]}",
+        "confidence": "low",
+    }}
+
+async def call_llm(
+    messages: list[dict],
+    browser_mgr: Any,
+    cancel_token: asyncio.Event | None = None,
+) -> dict:
+    if cancel_token and cancel_token.is_set():
+        return {"tool": "done", "params": {"result": "Cancelled by operator.", "confidence": "low"}}
+
+    cfg = browser_mgr.config
+    raw = None
+
+    # Path A: Direct API
+    if cfg.agent_llm_api_key and cfg.agent_llm_api_url:
+        try:
+            payload = {"messages": messages, "max_tokens": 512, "temperature": 0}
+            if cfg.agent_llm_model:
+                payload["model"] = cfg.agent_llm_model
+            body = json.dumps(payload).encode("utf-8")
+            req = urllib.request.Request(
+                cfg.agent_llm_api_url, data=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": f"Bearer {cfg.agent_llm_api_key}",
+                },
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            raw = data["choices"][0]["message"]["content"]
+        except Exception as api_err:
+            logger.warning("Direct API call failed, falling back to browser LLM: %s", api_err)
+            raw = None
+        if raw is not None:
+            return _parse_llm_response(raw)
+
+    # Path B: Browser-automated LLM (fallback)
+    from .browser_manager import BrowserManager  # noqa: avoid circular import
+    combined = messages[0]["content"] + "\n\n---\n\n" + messages[1]["content"]
+    try:
+        result = await browser_mgr.query("auto", combined)
+        if not result.success:
+            return {"tool": "done", "params": {
+                "result": f"LLM unavailable: {result.error}", "confidence": "low"}}
+        raw = result.response
+    except Exception as e:
+        return {"tool": "done", "params": {
+            "result": f"LLM call failed: {e}", "confidence": "low"}}
+
+    raw = re.sub(r"\n\n\*Session:.*$", "", raw, flags=re.DOTALL).strip()
+    return _parse_llm_response(raw)
+
+# ── execute_action ────────────────────────────────────────────────────
+
+async def execute_action(page: Any, action: dict, cancel_token: asyncio.Event | None = None) -> str:
+    try:
+        if cancel_token and cancel_token.is_set():
+            return "CANCELLED"
+
+        tool = action.get("tool", "")
+        params = action.get("params", {})
+
+        if tool == "navigate":
+            url = params.get("url", "")
+            if not url:
+                return "ERROR: navigate missing url param"
+            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+            await asyncio.sleep(1.5)
+            return f"navigated to {url}"
+
+        if tool == "click":
+            ref = params.get("ref", "")
+            if not ref:
+                return "ERROR: click missing ref param"
+            locator = page.locator(f'[data-agent-ref="{ref}"]')
+            count = await locator.count()
+            if count == 0:
+                return f"ERROR: ref {ref} not found \u2014 page may have changed, re-snapshot needed"
+            await locator.first.scroll_into_view_if_needed()
+            await locator.first.click()
+            await asyncio.sleep(0.8)
+            return f"clicked {ref}"
+
+        if tool in ("type", "type_and_submit"):
+            ref = params.get("ref", "")
+            text = params.get("text", "")
+            if not ref:
+                return "ERROR: type missing ref param"
+            locator = page.locator(f'[data-agent-ref="{ref}"]')
+            count = await locator.count()
+            if count == 0:
+                return f"ERROR: ref {ref} not found"
+            await locator.first.click()
+            await locator.first.fill("")
+            await page.keyboard.insert_text(text)
+            await asyncio.sleep(0.5)
+            if tool == "type_and_submit":
+                await page.keyboard.press("Enter")
+                await asyncio.sleep(1.5)
+                return f"typed and submitted in {ref}"
+            return f"typed into {ref}"
+
+        if tool == "scroll":
+            direction = params.get("direction", "down")
+            amount = int(params.get("amount", 500))
+            px = -abs(amount) if direction == "up" else abs(amount)
+            await page.evaluate(f"window.scrollBy(0, {px})")
+            await asyncio.sleep(0.5)
+            return f"scrolled {direction} {amount}px"
+
+        if tool in ("done", "extract"):
+            return ""
+
+        return f"ERROR: unknown tool '{tool}'"
+
+    except Exception as e:
+        return f"ERROR: {e}"
+
+# ── Skill functions ───────────────────────────────────────────────────
+
+async def skill_search_google(page: Any, query: str) -> str:
+    await page.goto("https://www.google.com", wait_until="domcontentloaded", timeout=30000)
+    await asyncio.sleep(1.0)
+    for sel in ["textarea[name='q']", "input[name='q']"]:
+        try:
+            loc = page.locator(sel)
+            if await loc.count() > 0:
+                await loc.first.click()
+                await loc.first.fill("")
+                await page.keyboard.insert_text(query)
+                await page.keyboard.press("Enter")
+                await asyncio.sleep(2.0)
+                break
+        except Exception:
+            continue
+    results = []
+    try:
+        result_links = page.locator("div#search a[href]:has(h3)")
+        count = min(await result_links.count(), 5)
+        for i in range(count):
+            el = result_links.nth(i)
+            title = (await el.locator("h3").first.inner_text(timeout=2000)).strip()
+            href = await el.get_attribute("href")
+            if title and href and href.startswith("http"):
+                results.append(f"{i+1}. {title}\n   {href}")
+    except Exception as e:
+        logger.warning("search_google result extraction error: %s", e)
+    if results:
+        return f"Google search results for '{query}':\n" + "\n".join(results)
+    return f"Searched for '{query}' \u2014 no results extracted (page may have blocked)"
+
+async def skill_open_url(page: Any, url: str) -> str:
+    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    await asyncio.sleep(1.5)
+    title = await page.title()
+    return f"Opened {url} \u2014 title: {title}"
+
+async def skill_extract_main_content(page: Any) -> str:
+    return await extract_page_content(page)
+
+async def skill_find_text_on_page(page: Any, query: str) -> str:
+    try:
+        loc = page.locator(f"text={query}")
+        if await loc.count() > 0:
+            parent = loc.first
+            context = (await parent.inner_text(timeout=2000)).strip()[:300]
+            return f"Found '{query}' on page. Context:\n{context}"
+        return f"Text '{query}' not found on current page"
+    except Exception as e:
+        return f"ERROR finding text: {e}"
+
+async def skill_click_search_result(page: Any, index: int) -> str:
+    try:
+        result_links = page.locator("div#search a[href]:has(h3), .result__a, .tF2Cxc a")
+        count = await result_links.count()
+        if count == 0:
+            return "ERROR: No search results found on page"
+        actual_index = min(index, count - 1)
+        await result_links.nth(actual_index).click()
+        await asyncio.sleep(1.5)
+        title = await page.title()
+        return f"Clicked result {index} \u2014 navigated to: {title} ({page.url})"
+    except Exception as e:
+        return f"ERROR clicking result {index}: {e}"
+
+async def skill_extract_product_info(page: Any) -> str:
+    result = {}
+    # Try JSON-LD schema.org/Product first
+    try:
+        ld_data = await page.evaluate("""
+            () => {
+                const scripts = document.querySelectorAll('script[type="application/ld+json"]');
+                for (const s of scripts) {
+                    try {
+                        const d = JSON.parse(s.textContent);
+                        if (d['@type'] === 'Product' || (Array.isArray(d['@graph']) &&
+                            d['@graph'].some(g => g['@type'] === 'Product'))) {
+                            return JSON.stringify(d);
+                        }
+                    } catch(e) {}
+                }
+                return null;
+            }
+        """)
+        if ld_data:
+            parsed = json.loads(ld_data)
+            if "@graph" in parsed:
+                product = next((g for g in parsed["@graph"] if g.get("@type") == "Product"), {})
+            else:
+                product = parsed
+            name = product.get("name", "")
+            offers = product.get("offers", {})
+            if isinstance(offers, list):
+                offers = offers[0] if offers else {}
+            price = offers.get("price", "") or offers.get("lowPrice", "")
+            currency = offers.get("priceCurrency", "")
+            availability = offers.get("availability", "").replace("https://schema.org/", "")
+            if name or price:
+                result["name"] = name
+                result["price"] = f"{currency} {price}".strip() if price else "not found"
+                result["availability"] = availability or "unknown"
+                return f"Product info (from structured data):\n{json.dumps(result, indent=2)}"
+    except Exception:
+        pass
+    # Fallback: regex price search
+    try:
+        body_text = await page.locator("body").inner_text(timeout=5000)
+        price_matches = re.findall(r"[\$\u00a3\u20ac]\s*\d[\d,]*\.?\d*", body_text)
+        if price_matches:
+            result["price_candidates"] = list(set(price_matches[:5]))
+            result["note"] = "Multiple price candidates found \u2014 verify manually"
+            return f"Product info (heuristic extraction):\n{json.dumps(result, indent=2)}"
+    except Exception:
+        pass
+    return await extract_page_content(page)
+
+async def skill_scroll_and_find(page: Any, text: str, max_scrolls: int = 5) -> str:
+    for i in range(max_scrolls):
+        loc = page.locator(f"text={text}")
+        try:
+            if await loc.count() > 0:
+                return f"Found '{text}' after {i} scroll(s)"
+        except Exception:
+            pass
+        await page.evaluate("window.scrollBy(0, 800)")
+        await asyncio.sleep(0.5)
+    return f"Text '{text}' not found after {max_scrolls} scrolls"
+
+# ── dispatch_skill ────────────────────────────────────────────────────
+
+async def dispatch_skill(page: Any, name: str, args: dict, cancel_token: asyncio.Event | None = None) -> str:
+    if cancel_token and cancel_token.is_set():
+        return "CANCELLED"
+    skill_map = {
+        "search_google":        lambda: skill_search_google(page, args.get("query", "")),
+        "open_url":             lambda: skill_open_url(page, args.get("url", "")),
+        "extract_main_content": lambda: skill_extract_main_content(page),
+        "find_text_on_page":    lambda: skill_find_text_on_page(page, args.get("query", "")),
+        "click_search_result":  lambda: skill_click_search_result(page, int(args.get("index", 0))),
+        "extract_product_info": lambda: skill_extract_product_info(page),
+        "scroll_and_find":      lambda: skill_scroll_and_find(page, args.get("text", ""), int(args.get("max_scrolls", 5))),
+    }
+    fn = skill_map.get(name)
+    if fn is None:
+        return f"ERROR: unknown skill '{name}'"
+    try:
+        return await fn()
+    except Exception as e:
+        return f"ERROR in skill '{name}': {e}"
+
+# ── Site adapter registry ─────────────────────────────────────────────
+
+ADAPTER_REGISTRY = {
+    "google.com": {
+        "domain": "google.com",
+        "known_selectors": {
+            "search_box": "textarea[name='q'], input[name='q']",
+            "search_results": "div#search a[href]:has(h3)",
+        },
+        "login_required": False,
+        "notes": "Use skill search_google instead of raw browser actions. Google rarely blocks.",
+    },
+    "wikipedia.org": {
+        "domain": "wikipedia.org",
+        "known_selectors": {
+            "article_body": "#mw-content-text",
+            "article_title": "#firstHeading",
+            "featured_article": "#mp-tfa",
+        },
+        "login_required": False,
+        "notes": "Wikipedia does not block automation. Use extract_main_content skill directly.",
+    },
+    "github.com": {
+        "domain": "github.com",
+        "known_selectors": {
+            "readme": "#readme article",
+            "issue_body": ".comment-body",
+            "file_content": ".blob-code",
+            "repo_description": "[data-pjax='#js-repo-pjax-container'] .f4",
+        },
+        "login_required": False,
+        "notes": "Public repos accessible without login. Private repos require /web-do-login.",
+    },
+    "reddit.com": {
+        "domain": "reddit.com",
+        "known_selectors": {
+            "post_content": "[data-testid='post-content']",
+            "comment": "[data-testid='comment']",
+        },
+        "login_required": True,
+        "notes": "Reddit requires login for most useful content. Use /web-do-login first.",
+    },
+    "amazon.com": {
+        "domain": "amazon.com",
+        "known_selectors": {
+            "product_title": "#productTitle",
+            "product_price": ".a-price .a-offscreen, #priceblock_ourprice",
+            "search_box": "#twotabsearchtextbox",
+        },
+        "login_required": False,
+        "notes": "Amazon frequently triggers Cloudflare. Use skill extract_product_info. Retry on block.",
+    },
+}
+
+def get_adapter(url: str) -> dict | None:
+    url_lower = url.lower()
+    for domain, adapter in ADAPTER_REGISTRY.items():
+        if domain in url_lower:
+            return adapter
+    return None
+
+# ── plan_task ─────────────────────────────────────────────────────────
+
+async def plan_task(
+    objective: str,
+    browser_mgr: Any,
+    cancel_token: asyncio.Event | None = None,
+) -> list[str]:
+    if cancel_token and cancel_token.is_set():
+        return []
+    planning_prompt = [
+        {
+            "role": "system",
+            "content": (
+                "You are a task planner. Given an objective, produce a list of 3\u20135 high-level "
+                "steps needed to complete it using a web browser.\n"
+                "Respond with ONLY a JSON object: {\"steps\": [\"step1\", \"step2\", ...]}\n"
+                "Be specific. Each step should describe one major action (navigate, search, extract, etc.)."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Objective: {objective}\n\nWhat are the steps?",
+        },
+    ]
+    try:
+        action = await call_llm(planning_prompt, browser_mgr, cancel_token)
+        if action.get("tool") == "done":
+            logger.warning("plan_task: LLM returned done action instead of plan \u2014 skipping plan")
+            return []
+        if "steps" in action:
+            steps = action["steps"]
+        elif "params" in action and "steps" in action.get("params", {}):
+            steps = action["params"]["steps"]
+        else:
+            logger.warning("plan_task: unexpected response format \u2014 no plan generated")
+            return []
+        if isinstance(steps, list) and all(isinstance(s, str) for s in steps):
+            return steps[:5]
+        return []
+    except Exception as e:
+        logger.warning("plan_task failed (non-fatal): %s", e)
+        return []
+
+# ── web_do (main entry point) ─────────────────────────────────────────
+
+async def web_do(
+    objective: str,
+    browser_mgr: Any,
+    cancel_token: asyncio.Event | None = None,
+    progress_cb=None,
+    max_steps: int | None = None,
+    resume: bool = False,
+) -> str:
+    max_steps = max_steps or browser_mgr.config.agent_max_steps
+    time_budget = browser_mgr.config.agent_time_budget
+
+    experience_path = browser_mgr.config.sessions_dir / "agent_experience.json"
+    checkpoint_path = browser_mgr.config.sessions_dir / "agent_checkpoint.json"
+    traces_dir = browser_mgr.config.downloads_dir / "agent_traces"
+
+    async def progress(msg: str) -> None:
+        if progress_cb:
+            try:
+                await progress_cb(msg)
+            except Exception:
+                pass
+
+    state = None
+    if resume:
+        state = load_checkpoint(checkpoint_path)
+
+    if state:
+        objective = state.get("objective", objective)
+        step_start = state.get("step", 1)
+        history = state.get("history", [])
+        last_extract = state.get("last_extract", "")
+        what_succeeded = state.get("what_succeeded", [])
+        seen_states = state.get("seen_states", [])
+        plan_steps = state.get("plan_steps", [])
+        plan_step_idx = state.get("plan_step_index", 0)
+        start_time = state.get("start_time", time.time())
+        await progress(f"\u267b\ufe0f Resuming task from step {step_start} \u2014 {objective[:60]}")
+        clear_checkpoint(checkpoint_path)
+    else:
+        step_start = 1
+        history = []
+        last_extract = ""
+        what_succeeded = []
+        seen_states = []
+        plan_steps = []
+        plan_step_idx = 0
+        start_time = time.time()
+
+    domain = ""
+    try:
+        url_match = re.search(r"https?://([^/\s]+)", objective)
+        if url_match:
+            domain = url_match.group(1).replace("www.", "")
+        else:
+            domain = ""
+    except Exception:
+        domain = ""
+
+    site_notes = ""
+    if domain:
+        exp = load_experience(experience_path, domain)
+        if exp:
+            total = exp.get("success_count", 0) + exp.get("failure_count", 0)
+            last_outcome = exp.get("last_outcome", "unknown")
+            block_types = exp.get("block_types", [])
+            if total > 0:
+                site_notes = (
+                    f"Site history: {exp.get('success_count',0)} successes, "
+                    f"{exp.get('failure_count',0)} failures. "
+                    f"Last outcome: {last_outcome}."
+                )
+                if block_types:
+                    site_notes += f" Known blocks: {', '.join(block_types)}."
+
+    await progress(f"\U0001f310 **{STATE_STARTING}** \u2014 {objective[:80]}")
+
+    if not plan_steps and not resume:
+        await progress(f"\U0001f5fa\ufe0f Planning task steps...")
+        plan_steps = await plan_task(objective, browser_mgr, cancel_token)
+        if plan_steps:
+            plan_text = "\n".join(f"  {i+1}. {s}" for i, s in enumerate(plan_steps))
+            await progress(f"\U0001f4cb **Plan:**\n{plan_text}")
+
+    page = await browser_mgr.get_agent_page()
+
+    trace_entries = []
+    current_url = page.url
+    outcome = "failed"
+
+    for step in range(step_start, max_steps + 1):
+        elapsed = time.time() - start_time
+        if elapsed > time_budget:
+            failure_msg = f"Time budget of {time_budget:.0f}s exceeded after {step-1} steps"
+            trace_entries.append(f"Step {step}: TIME BUDGET EXCEEDED")
+            outcome = "failed"
+            save_trace(traces_dir, trace_entries, objective, outcome)
+            save_experience(experience_path, domain or current_url, outcome, "time_budget")
+            return build_failure_report(what_succeeded, failure_msg, current_url)
+
+        if cancel_token and cancel_token.is_set():
+            await progress(f"\u23f9\ufe0f **{STATE_CANCELLED}** \u2014 stopped at step {step-1}")
+            trace_entries.append(f"Step {step}: CANCELLED")
+            outcome = "cancelled"
+            save_trace(traces_dir, trace_entries, objective, outcome)
+            save_experience(experience_path, domain or current_url, outcome, None)
+            return f"Task cancelled by operator at step {step-1}.\nLast URL: {current_url}"
+
+        block = await detect_block(page)
+        if block:
+            await progress(f"\U0001f6ab **{STATE_BLOCKED}** \u2014 {block}")
+            trace_entries.append(f"Step {step}: BLOCK DETECTED \u2014 {block}")
+            outcome = "blocked"
+            save_trace(traces_dir, trace_entries, objective, outcome)
+            save_experience(experience_path, domain or current_url, outcome, block)
+            return build_failure_report(what_succeeded, block, page.url)
+
+        adapter = get_adapter(page.url)
+        current_site_notes = adapter["notes"] if adapter else site_notes
+        if not domain and adapter:
+            domain = adapter["domain"]
+
+        if adapter and adapter.get("login_required") and not site_notes:
+            await progress("\u26a0\ufe0f This site requires login. Use `/web-do-login` first if task fails.")
+
+        await progress(f"\U0001f50d Step {step}/{max_steps} \u2014 {STATE_THINKING}")
+        try:
+            await inject_refs(page)
+            ax = await extract_accessibility_tree(page)
+        except Exception as snap_err:
+            logger.warning("Step %d snapshot failed: %s", step, snap_err)
+            history.append(f"snapshot failed: {snap_err}")
+            trace_entries.append(f"Step {step}: SNAPSHOT FAILED \u2014 {snap_err}")
+            await asyncio.sleep(1.0)
+            continue
+
+        current_url = page.url
+        title = await page.title()
+
+        if not domain:
+            try:
+                import urllib.parse
+                parsed = urllib.parse.urlparse(current_url)
+                domain = parsed.netloc.replace("www.", "")
+            except Exception:
+                pass
+
+        state_sig = f"{current_url}|{title}"
+        if len(seen_states) >= 2 and seen_states[-1] == state_sig and seen_states[-2] == state_sig:
+            failure_msg = f"Stuck in loop \u2014 same page for 3 consecutive steps: {title}"
+            trace_entries.append(f"Step {step}: STUCK LOOP")
+            outcome = "failed"
+            save_trace(traces_dir, trace_entries, objective, outcome)
+            save_experience(experience_path, domain, outcome, "stuck_loop")
+            return build_failure_report(what_succeeded, failure_msg, current_url)
+        seen_states.append(state_sig)
+
+        save_checkpoint(checkpoint_path, {
+            "objective": objective, "step": step, "history": history,
+            "last_extract": last_extract, "what_succeeded": what_succeeded,
+            "seen_states": seen_states, "plan_steps": plan_steps,
+            "plan_step_index": plan_step_idx, "start_time": start_time,
+        })
+
+        messages = build_decision_prompt(
+            objective, current_url, title, ax, history,
+            step, max_steps, plan_steps, plan_step_idx, current_site_notes,
+        )
+        action = await call_llm(messages, browser_mgr, cancel_token)
+
+        tool = action.get("tool", "unknown")
+        params = action.get("params", {})
+
+        if cancel_token and cancel_token.is_set():
+            await progress(f"\u23f9\ufe0f **{STATE_CANCELLED}**")
+            trace_entries.append(f"Step {step}: CANCELLED after LLM call")
+            outcome = "cancelled"
+            save_trace(traces_dir, trace_entries, objective, outcome)
+            save_experience(experience_path, domain, outcome, None)
+            return f"Task cancelled by operator at step {step}.\nLast URL: {current_url}"
+
+        valid_tools = {"navigate", "click", "type", "type_and_submit", "scroll",
+                       "extract", "done", "skill", "step_complete"}
+        if tool not in valid_tools:
+            history.append(f"invalid tool '{tool}' \u2014 skipped")
+            trace_entries.append(f"Step {step}: INVALID TOOL '{tool}'")
+            await progress(f"\u26a0\ufe0f Step {step}/{max_steps} \u2014 invalid action received, retrying")
+            continue
+
+        if tool == "step_complete":
+            if plan_steps and plan_step_idx < len(plan_steps) - 1:
+                plan_step_idx += 1
+                await progress(f"\u2705 Plan step done \u2014 moving to: {plan_steps[plan_step_idx]}")
+                history.append(f"step_complete \u2014 advancing to plan step {plan_step_idx+1}")
+                trace_entries.append(f"Step {step}: STEP_COMPLETE \u2192 plan step {plan_step_idx+1}")
+            else:
+                history.append("step_complete \u2014 no more plan steps")
+                trace_entries.append(f"Step {step}: STEP_COMPLETE (no more plan steps)")
+            await asyncio.sleep(0.2)
+            continue
+
+        if tool == "done":
+            result = params.get("result", "")
+            confidence = params.get("confidence", "medium")
+            confidence_emoji = {"high": "\U0001f7e2", "medium": "\U0001f7e1", "low": "\U0001f534"}.get(confidence, "\U0001f7e1")
+            if not result and last_extract:
+                result = last_extract
+            if not result:
+                result = f"Task completed in {step} steps but no result text was returned."
+            elapsed_final = time.time() - start_time
+            unique_pages = len(set(s.split("|")[0] for s in seen_states))
+            summary = (
+                f"{confidence_emoji} **Task complete** (confidence: {confidence})\n\n"
+                f"{result}\n\n"
+                f"*Visited {unique_pages} page(s) in {step} step(s), "
+                f"{elapsed_final:.0f}s elapsed*"
+            )
+            await progress(f"\u2705 **{STATE_COMPLETED}** \u2014 {step} steps, {elapsed_final:.0f}s")
+            trace_entries.append(f"Step {step}: DONE \u2014 confidence={confidence}")
+            outcome = "success"
+            save_trace(traces_dir, trace_entries, objective, outcome)
+            save_experience(experience_path, domain, outcome, None)
+            clear_checkpoint(checkpoint_path)
+            return summary
+
+        if tool == "extract":
+            await progress(f"\U0001f4c4 Step {step}/{max_steps} \u2014 {STATE_EXTRACTING}")
+            last_extract = await extract_page_content(page)
+            history.append(f"extract \u2192 {len(last_extract)} chars")
+            what_succeeded.append(f"Extracted content from {title or current_url}")
+            trace_entries.append(f"Step {step}: EXTRACT \u2014 {len(last_extract)} chars")
+            await asyncio.sleep(0.2)
+            continue
+
+        if tool == "skill":
+            skill_name = params.get("name", "")
+            skill_args = params.get("args", {})
+            await progress(f"\u2699\ufe0f Step {step}/{max_steps} \u2014 Running skill: {skill_name}")
+            log_entry = await dispatch_skill(page, skill_name, skill_args, cancel_token)
+            history.append(f"skill:{skill_name} {json.dumps(skill_args)} \u2192 {log_entry[:100]}")
+            trace_entries.append(f"Step {step}: SKILL {skill_name} \u2192 {log_entry[:80]}")
+            if log_entry.startswith("ERROR"):
+                await progress(f"\u26a0\ufe0f Step {step} \u2014 skill error: {log_entry}")
+            else:
+                what_succeeded.append(f"Used {skill_name} skill")
+                if "extract" in skill_name or "search" in skill_name:
+                    last_extract = log_entry
+            await asyncio.sleep(0.2)
+            continue
+
+        action_label = {
+            "navigate":        f"{STATE_NAVIGATING} to {params.get('url','')[:50]}",
+            "click":           f"Clicking element {params.get('ref','')}",
+            "type":            f"{STATE_SEARCHING} \u2014 typing into {params.get('ref','')}",
+            "type_and_submit": f"{STATE_SEARCHING} \u2014 '{params.get('text','')[:40]}'",
+            "scroll":          f"Scrolling {params.get('direction','down')}",
+        }.get(tool, f"Action: {tool}")
+
+        await progress(f"\u2699\ufe0f Step {step}/{max_steps} \u2014 {action_label}")
+
+        log_entry = await execute_action(page, action, cancel_token)
+        history.append(f"{tool} {json.dumps(params)} \u2192 {log_entry}")
+        trace_entries.append(f"Step {step}: {tool} {json.dumps(params)} \u2192 {log_entry[:60]}")
+
+        if log_entry.startswith("ERROR"):
+            await progress(f"\u26a0\ufe0f Step {step} \u2014 {log_entry}")
+        elif log_entry == "CANCELLED":
+            outcome = "cancelled"
+            save_trace(traces_dir, trace_entries, objective, outcome)
+            save_experience(experience_path, domain, outcome, None)
+            return f"Task cancelled by operator at step {step}.\nLast URL: {current_url}"
+        else:
+            if tool == "navigate":
+                what_succeeded.append(f"Opened {params.get('url','')[:50]}")
+            elif tool in ("type_and_submit", "type"):
+                what_succeeded.append(f"Searched for '{params.get('text','')[:40]}'")
+            elif tool == "click":
+                what_succeeded.append(f"Clicked {params.get('ref','')} on {title}")
+
+        await asyncio.sleep(0.2)
+
+    failure_msg = f"Reached maximum {max_steps} steps without completing objective"
+    trace_entries.append(f"MAX STEPS REACHED \u2014 {max_steps}")
+    outcome = "failed"
+    save_trace(traces_dir, trace_entries, objective, outcome)
+    save_experience(experience_path, domain, outcome, None)
+    clear_checkpoint(checkpoint_path)
+    return build_failure_report(what_succeeded, failure_msg, current_url)

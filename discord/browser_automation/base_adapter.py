@@ -91,6 +91,14 @@ class ChatAdapter(ABC):
             }
         """
 
+    @abstractmethod
+    async def extract_history(self, page: Page) -> list[dict]:
+        """Extract the full conversation history currently loaded in the chat UI.
+
+        Returns:
+            A list of dicts: [{"role": "user" | "assistant", "content": str}]
+        """
+
     # ------------------------------------------------------------------
     # Default implementations — override in subclasses when needed
     # ------------------------------------------------------------------

@@ -51,18 +51,31 @@
     "use_count": 14,
     "view_count": 14
   },
+  "opencode-desktop-relay": {
+    "archived_at": null,
+    "created_at": "2026-06-08T12:32:12.778750+00:00",
+    "created_by": null,
+    "last_patched_at": "2026-06-08T12:51:37.788655+00:00",
+    "last_used_at": "2026-06-08T12:51:15.821348+00:00",
+    "last_viewed_at": "2026-06-08T12:51:15.812779+00:00",
+    "patch_count": 3,
+    "pinned": false,
+    "state": "active",
+    "use_count": 3,
+    "view_count": 3
+  },
   "opencode-windows-relay": {
     "archived_at": null,
     "created_at": "2026-06-03T14:25:06.264039+00:00",
     "created_by": "agent",
     "last_patched_at": "2026-06-04T11:03:08.174974+00:00",
-    "last_used_at": "2026-06-04T11:03:17.750057+00:00",
-    "last_viewed_at": "2026-06-04T11:03:17.740611+00:00",
+    "last_used_at": "2026-06-08T12:40:13.568598+00:00",
+    "last_viewed_at": "2026-06-08T12:40:13.558324+00:00",
     "patch_count": 27,
     "pinned": false,
     "state": "active",
-    "use_count": 25,
-    "view_count": 25
+    "use_count": 26,
+    "view_count": 26
   },
   "requesting-code-review": {
     "archived_at": null,

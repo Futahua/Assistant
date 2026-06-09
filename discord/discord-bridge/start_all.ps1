@@ -1,7 +1,7 @@
 param(
     [switch]$Stop,
     [switch]$Monitor,   # Stay running and auto-restart crashed bots
-    [ValidateSet('All', 'Gateway', 'Bridge', 'OpenClaw')]
+    [ValidateSet('All', 'Gateway', 'Bridge', 'OCServer', 'OpenClaw', 'ActionLayer', 'OCActionLayer')]
     [string]$Bot = 'All'
 )
 
@@ -51,7 +51,13 @@ $BotsConfig = @{
     'Bridge'   = @{
         Name    = 'RoketPunchaBluu (Bridge)'
         Pattern = 'discord-bridge\\main\.py'
-        CmdLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$BRIDGE_DIR\start-bridge.ps1`""
+        CmdLine = "`"$VENV`" -u `"$BRIDGE_DIR\main.py`""
+        WorkDir = $BRIDGE_DIR
+    }
+    'OCServer' = @{
+        Name    = 'OpenCode Server'
+        Pattern = 'opencode.*serve.*4099'
+        CmdLine = "powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$BRIDGE_DIR\start-server.ps1`""
         WorkDir = $BRIDGE_DIR
     }
     'OpenClaw' = @{
@@ -60,6 +66,18 @@ $BotsConfig = @{
         CmdLine = "`"$CLAW_VENV`" -u `"$CLAW_DIR\main.py`""
         WorkDir = $CLAW_DIR
     }
+    'ActionLayer' = @{
+        Name    = 'Desktop Action Layer'
+        Pattern = 'desktop_action_layer\.py'
+        CmdLine = "`"$VENV`" -u `"$PARENT_DIR\desktop_action_layer.py`""
+        WorkDir = $PARENT_DIR
+    }
+    'OCActionLayer' = @{
+        Name    = 'OpenCode Desktop Action Layer'
+        Pattern = 'opencode_action_layer\.py'
+        CmdLine = "`"$VENV`" -u `"$PARENT_DIR\opencode_action_layer.py`""
+        WorkDir = $PARENT_DIR
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -67,10 +85,11 @@ $BotsConfig = @{
 # ---------------------------------------------------------------------------
 function Test-BotRunning {
     param([string]$Pattern)
-    $procs = Get-CimInstance -ClassName Win32_Process -Filter "Name='python.exe'" | Where-Object {
-        $_.CommandLine -match $Pattern
+    $allProcs = Get-CimInstance -ClassName Win32_Process | Where-Object {
+        $_.Name -match 'python\.exe|opencode\.exe' -or $_.CommandLine -match 'opencode.*serve'
     }
-    return ($null -ne $procs)
+    $matched = $allProcs | Where-Object { $_.CommandLine -match $Pattern }
+    return ($null -ne $matched)
 }
 
 # ---------------------------------------------------------------------------
@@ -90,7 +109,7 @@ function Start-Bot {
 # ---------------------------------------------------------------------------
 function Stop-Bot {
     param([string]$Name, [string]$Pattern)
-    $procs = Get-CimInstance -ClassName Win32_Process -Filter "Name='python.exe'" | Where-Object {
+    $procs = Get-CimInstance -ClassName Win32_Process | Where-Object {
         $_.CommandLine -match $Pattern
     }
     if ($procs) {
@@ -107,20 +126,13 @@ function Stop-Bot {
 if ($Stop) {
     if ($Bot -eq 'All') {
         Write-Output '=== Stopping all bots ==='
-        # Stop Bridge and OpenCode server
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$BRIDGE_DIR\stop-bridge.ps1" | Out-Null
-        # Stop other bots
-        foreach ($key in 'Gateway', 'OpenClaw') {
+        foreach ($key in 'Gateway', 'Bridge', 'OCServer', 'OpenClaw', 'ActionLayer', 'OCActionLayer') {
             $b = $BotsConfig[$key]
             Stop-Bot $b.Name $b.Pattern
         }
     } else {
-        if ($Bot -eq 'Bridge') {
-            powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$BRIDGE_DIR\stop-bridge.ps1" | Out-Null
-        } else {
-            $b = $BotsConfig[$Bot]
-            Stop-Bot $b.Name $b.Pattern
-        }
+        $b = $BotsConfig[$Bot]
+        if ($b) { Stop-Bot $b.Name $b.Pattern }
     }
     Write-Output 'Done.'
     return
@@ -131,41 +143,51 @@ if ($Stop) {
 # ---------------------------------------------------------------------------
 if ($Bot -eq 'All') {
     Write-Output '=== Stopping all bots ==='
-    # Stop Bridge and OpenCode server
-    powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$BRIDGE_DIR\stop-bridge.ps1" | Out-Null
-    # Stop other bots
-    foreach ($key in 'Gateway', 'OpenClaw') {
+    foreach ($key in 'Gateway', 'Bridge', 'OCServer', 'OpenClaw', 'ActionLayer', 'OCActionLayer') {
         $b = $BotsConfig[$key]
         Stop-Bot $b.Name $b.Pattern
     }
-    Start-Sleep -Seconds 1
+    Start-Sleep -Seconds 2
 
     Write-Output '=== Starting all bots ==='
-    # Start Gateway
+
+    # 1. OpenCode server first
+    $s = $BotsConfig['OCServer']
+    Start-Bot $s.Name $s.CmdLine $s.WorkDir
+    Start-Sleep -Seconds 10  # wait for server to be ready
+
+    # 2. Gateway
     $g = $BotsConfig['Gateway']
     Start-Bot $g.Name $g.CmdLine $g.WorkDir
     Start-Sleep -Seconds 2
 
-    # Start Bridge (spawns both OpenCode server and Bridge bot)
+    # 3. Bridge (main.py directly)
     $r = $BotsConfig['Bridge']
     Start-Bot $r.Name $r.CmdLine $r.WorkDir
-    Start-Sleep -Seconds 1
+    Start-Sleep -Seconds 2
 
-    # Start OpenClaw
+    # 4. OpenClaw
     $o = $BotsConfig['OpenClaw']
     Start-Bot $o.Name $o.CmdLine $o.WorkDir
     Start-Sleep -Seconds 2
+
+    # 5. ActionLayer
+    $a = $BotsConfig['ActionLayer']
+    Start-Bot $a.Name $a.CmdLine $a.WorkDir
+    Start-Sleep -Seconds 1
+
+    # 6. OpenCode ActionLayer
+    $oc = $BotsConfig['OCActionLayer']
+    Start-Bot $oc.Name $oc.CmdLine $oc.WorkDir
+    Start-Sleep -Seconds 1
 } else {
     $b = $BotsConfig[$Bot]
     Write-Output "=== Restarting $($b.Name) ==="
-    if ($Bot -eq 'Bridge') {
-        powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$BRIDGE_DIR\stop-bridge.ps1" | Out-Null
-    } else {
-        Stop-Bot $b.Name $b.Pattern
-    }
+    Stop-Bot $b.Name $b.Pattern
     Start-Sleep -Seconds 1
     Start-Bot $b.Name $b.CmdLine $b.WorkDir
-    Start-Sleep -Seconds 2
+    if ($Bot -eq 'OCServer') { Start-Sleep -Seconds 10 }
+    else { Start-Sleep -Seconds 2 }
 }
 
 # ---------------------------------------------------------------------------
@@ -174,12 +196,15 @@ if ($Bot -eq 'All') {
 function Show-Status {
     Write-Output ''
     Write-Output '=== Running ==='
-    Get-CimInstance -ClassName Win32_Process -Filter "Name='python.exe'" | Where-Object {
-        $_.CommandLine -match 'main\.py|gateway run'
+    Get-CimInstance -ClassName Win32_Process | Where-Object {
+        $_.CommandLine -match 'main\.py|gateway run|desktop_action_layer|opencode_action_layer|opencode.*serve'
     } | Select-Object ProcessId, @{N='Bot';E={
         if ($_.CommandLine -match 'gateway') { 'Im Minkook (Gateway)' }
         elseif ($_.CommandLine -match 'openclaw') { 'OpenClaw' }
-        elseif ($_.CommandLine -match 'main.py') { 'RoketPunchaBluu (Bridge)' }
+        elseif ($_.CommandLine -match 'desktop_action_layer') { 'Desktop Action Layer' }
+        elseif ($_.CommandLine -match 'opencode_action_layer') { 'OpenCode Action Layer' }
+        elseif ($_.CommandLine -match 'main\.py') { 'RoketPunchaBluu (Bridge)' }
+        elseif ($_.CommandLine -match 'opencode.*serve') { 'OpenCode Server' }
         else { $_.CommandLine }
     }} | Sort-Object Bot | Format-Table -AutoSize
 }
@@ -194,12 +219,13 @@ if ($Monitor) {
         Start-Sleep -Seconds 60
 
         if ($Bot -eq 'All') {
-            foreach ($key in 'Gateway', 'Bridge', 'OpenClaw') {
+            foreach ($key in 'Gateway', 'Bridge', 'OCServer', 'OpenClaw', 'ActionLayer', 'OCActionLayer') {
                 $b = $BotsConfig[$key]
                 if (-not (Test-BotRunning $b.Pattern)) {
                     $ts = Get-Date -Format 'HH:mm:ss'
                     Write-Output "[$ts] $($b.Name) crashed - restarting..."
                     Start-Bot $b.Name $b.CmdLine $b.WorkDir
+                    if ($key -eq 'OCServer') { Start-Sleep -Seconds 8 }
                 }
             }
         } else {

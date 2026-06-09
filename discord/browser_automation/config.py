@@ -55,7 +55,7 @@ class BrowserConfig:
     """Seconds of inactivity before a tab is considered idle.  ``BROWSER_IDLE_TIMEOUT``"""
 
     provider_priority: list[str] = field(
-        default_factory=lambda: ["gemini", "chatgpt", "claude"],
+        default_factory=lambda: ["gemini", "deepseek", "chatgpt", "claude"],
     )
     """Ordered list of providers to try when sending prompts."""
 
@@ -70,6 +70,23 @@ class BrowserConfig:
 
     downloads_dir: Path = field(default_factory=lambda: _SCRIPT_DIR / "downloads")
     """Directory for downloaded files."""
+
+    agent_max_steps: int = 20
+    """Maximum step iterations per /web-do task.  BROWSER_AGENT_MAX_STEPS"""
+
+    agent_time_budget: float = 300.0
+    """Wall-clock seconds before agent is forcibly stopped.  BROWSER_AGENT_TIME_BUDGET"""
+
+    agent_llm_api_key: str = ""
+    """API key for direct LLM HTTP calls.  If empty, falls back to browser_mgr.query().
+    AGENT_LLM_API_KEY"""
+
+    agent_llm_api_url: str = ""
+    """Full endpoint URL for direct LLM HTTP calls.  AGENT_LLM_API_URL"""
+
+    agent_llm_model: str = ""
+    """Model string sent in request body.  Leave empty to let endpoint use default.
+    AGENT_LLM_MODEL"""
 
     # ------------------------------------------------------------------
     # Construction helpers
@@ -132,12 +149,17 @@ class BrowserConfig:
             response_poll_interval=_float("BROWSER_POLL_INTERVAL", cls.response_poll_interval),
             idle_tab_timeout=_float("BROWSER_IDLE_TIMEOUT", cls.idle_tab_timeout),
             provider_priority=_str_list(
-                "BROWSER_PROVIDER_PRIORITY", ["gemini", "chatgpt", "claude"],
+                "BROWSER_PROVIDER_PRIORITY", ["gemini", "deepseek", "chatgpt", "claude"],
             ),
             profiles_dir=_path("BROWSER_PROFILES_DIR", _SCRIPT_DIR / "profiles"),
             sessions_dir=_path("BROWSER_SESSIONS_DIR", _SCRIPT_DIR / "sessions"),
             screenshots_dir=_path("BROWSER_SCREENSHOTS_DIR", _SCRIPT_DIR / "screenshots"),
             downloads_dir=_path("BROWSER_DOWNLOADS_DIR", _SCRIPT_DIR / "downloads"),
+            agent_max_steps=_int("BROWSER_AGENT_MAX_STEPS", cls.agent_max_steps),
+            agent_time_budget=_float("BROWSER_AGENT_TIME_BUDGET", cls.agent_time_budget),
+            agent_llm_api_key=os.environ.get("AGENT_LLM_API_KEY", ""),
+            agent_llm_api_url=os.environ.get("AGENT_LLM_API_URL", ""),
+            agent_llm_model=os.environ.get("AGENT_LLM_MODEL", ""),
         )
 
         logger.debug("Loaded BrowserConfig from environment: %s", config)

@@ -651,3 +651,59 @@ class GeminiAdapter(ChatAdapter):
         except Exception:
             logger.exception("new_conversation: navigation failed")
             raise
+
+    async def extract_history(self, page: Page) -> list[dict]:
+        """Extract the full conversation history from Gemini."""
+        logger.info("Extracting conversation history from Gemini...")
+        js_code = """
+        () => {
+            function deepQueryAll(root, s) {
+                const results = [];
+                root.querySelectorAll(s).forEach(el => results.push(el));
+                root.querySelectorAll('*').forEach(h => {
+                    if (h.shadowRoot) results.push(...deepQueryAll(h.shadowRoot, s));
+                });
+                return results;
+            }
+            
+            const queries = deepQueryAll(document, 'user-query');
+            const responses = deepQueryAll(document, 'model-response');
+            
+            const items = [];
+            queries.forEach((el, idx) => {
+                items.push({ type: 'user', index: idx, element: el });
+            });
+            responses.forEach((el, idx) => {
+                items.push({ type: 'assistant', index: idx, element: el });
+            });
+            
+            items.sort((a, b) => {
+                const pos = a.element.compareDocumentPosition(b.element);
+                if (pos & Node.DOCUMENT_POSITION_FOLLOWING) return -1;
+                if (pos & Node.DOCUMENT_POSITION_PRECEDING) return 1;
+                return 0;
+            });
+            
+            return items.map(item => ({
+                role: item.type === 'user' ? 'user' : 'assistant',
+                index: item.index,
+                text: item.type === 'user' ? item.element.textContent : null
+            }));
+        }
+        """
+        try:
+            items = await page.evaluate(js_code)
+            history = []
+            for item in items:
+                if item["role"] == "user":
+                    text = item["text"] or ""
+                    history.append({"role": "user", "content": text.strip()})
+                else:
+                    content = await self._extract_markdown(page, 'model-response', target_index=item["index"])
+                    if content:
+                        history.append({"role": "assistant", "content": content.strip()})
+            return history
+        except Exception as e:
+            logger.warning("Failed to extract Gemini history: %s", e)
+            return []
+

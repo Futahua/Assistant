@@ -118,7 +118,7 @@ def inject_context(user_msg, is_first=False):
             parts.append("## Persistent Memory\n" + mem)
         if usr:
             parts.append("## User Profile\n" + usr)
-        skills = sorted(SKILLS_DIR.glob("*/SKILL.md")) if SKILLS_DIR.exists() else []
+        skills = sorted(SKILLS_DIR.rglob("SKILL.md")) if SKILLS_DIR.exists() else []
         if skills:
             skill_block = "## Available Skills\n"
             for s in skills:
@@ -236,15 +236,49 @@ async def _send_long(channel_or_send, text):
             await sink(part)
 
 
+async def get_channel_context_history(channel, bot_client, limit=15):
+    history = []
+    try:
+        async for msg in channel.history(limit=limit):
+            content = msg.content.strip()
+            if not content and not msg.attachments:
+                continue
+            if msg.attachments:
+                files_str = ", ".join([att.filename for att in msg.attachments])
+                content = f"{content}\n[Attachments: {files_str}]".strip()
+            if msg.author.id == bot_client.user.id:
+                history.append({"role": "assistant", "content": content})
+            else:
+                author_name = msg.author.display_name
+                history.append({"role": "user", "content": f"{author_name}: {content}"})
+    except Exception as e:
+        log("ERROR", f"Failed to fetch channel history: {e}")
+    history.reverse()
+    return history
+
 
 async def _process_openclaw_web_llm(send_func, provider: str, prompt: str, author_id: int, file_paths: list[str] | None = None):
     if not browser_mgr:
         await send_func("❌ Browser automation manager is not running.")
         return
     try:
-        result = await browser_mgr.query(provider, prompt, file_paths=file_paths)
+        session_name = None
+        import re
+        session_match = re.match(r"^\s*(?:session|s):(\S+)(.*)", prompt, re.IGNORECASE | re.DOTALL)
+        if session_match:
+            session_name = session_match.group(1).strip()
+            prompt = session_match.group(2).strip()
+
+        if not prompt and not session_name:
+            await send_func("❌ Prompt cannot be empty.")
+            return
+
+        result = await browser_mgr.query(provider, prompt, file_paths=file_paths, session_id_or_name=session_name)
         if result.success:
             response = result.response
+            global session_history
+            session_history.append({"role": "user", "content": prompt})
+            session_history.append({"role": "assistant", "content": response})
             if author_id == IM_MINKOOK_ID:
                 mention_str = f"<@{IM_MINKOOK_ID}>"
                 if mention_str not in response and f"<@!{IM_MINKOOK_ID}>" not in response:
@@ -259,6 +293,14 @@ async def _process_openclaw_web_llm(send_func, provider: str, prompt: str, autho
                     await sink(files=files)
                 except Exception as e:
                     log("ERROR", f"Failed to send query files: {e}")
+                finally:
+                    for path in result.file_paths:
+                        try:
+                            if os.path.exists(path):
+                                os.remove(path)
+                                log("INFO", f"Cleaned up downloaded file: {path}")
+                        except Exception as delete_err:
+                            log("ERROR", f"Failed to delete downloaded file {path}: {delete_err}")
         else:
             await send_func(f"❌ Browser automation query failed via {result.provider}: {result.error}")
     except Exception as e:
@@ -270,6 +312,9 @@ async def _process_openclaw_prompt_with_fallback(channel_or_send, prompt: str, s
     use_web_llm = False
     target_provider = "auto"
     
+    if file_paths:
+        use_web_llm = True
+        
     clean_prompt = prompt
     if prompt.lower().startswith("web:"):
         use_web_llm = True
@@ -365,6 +410,197 @@ class OpenClawClient(discord.Client):
             # Turn-based state machine gate
             if not message.author.bot:
                 state_manager.set_state("user", "user")
+
+                # Intercept and execute text-based commands
+                content_strip = message.content.strip()
+                if content_strip.startswith("/"):
+                    parts = content_strip.split()
+                    cmd = parts[0].lower()
+                    args = parts[1:]
+
+                    # 1. /login
+                    if cmd == "/login":
+                        provider = ""
+                        for arg in args:
+                            if arg.lower().startswith("provider:"):
+                                provider = arg.split(":", 1)[1].strip().lower()
+                            elif arg.lower() in ["gemini", "chatgpt", "claude"]:
+                                provider = arg.lower()
+                        if not provider and args:
+                            provider = args[0].lower()
+
+                        whitelist = [893349421893451818]
+                        if message.author.id not in whitelist:
+                            await message.channel.send("❌ Unauthorized: You do not have permission to log in.")
+                            return
+                        if provider not in ["chatgpt", "claude", "gemini"]:
+                            await message.channel.send("❌ Invalid provider. Choose chatgpt, claude, or gemini.")
+                            return
+                        if not browser_mgr:
+                            await message.channel.send("❌ Browser manager is not running.")
+                            return
+
+                        await message.channel.send(f"⏳ Launching manual login window for **{provider.upper()}**. Please log in on the host machine. You have 5 minutes...")
+
+                        async def run_login():
+                            success = await browser_mgr.login(provider)
+                            if success:
+                                await message.channel.send(f"✅ Successfully logged in and updated session for **{provider.upper()}**!")
+                            else:
+                                await message.channel.send(f"❌ Login failed or timed out for **{provider.upper()}**.")
+                        self.loop.create_task(run_login())
+                        return
+
+                    # 2. /web-session text command
+                    elif cmd == "/web-session":
+                        if len(args) < 2:
+                            await message.channel.send("❌ Usage: `/web-session <action> <provider> [session] [new_name]`")
+                            return
+                        action = args[0].lower()
+                        provider = args[1].lower()
+                        if provider not in ["chatgpt", "claude", "gemini"]:
+                            await message.channel.send("❌ Invalid provider. Choose chatgpt, claude, or gemini.")
+                            return
+                        if not browser_mgr:
+                            await message.channel.send("❌ Browser manager is not running.")
+                            return
+
+                        if action == "list":
+                            sessions = browser_mgr.session_registry.get_sessions(provider)
+                            if not sessions:
+                                await message.channel.send(f"No saved sessions for **{provider.upper()}**.")
+                                return
+                            msg = f"Saved chat sessions for **{provider.upper()}**:\n"
+                            for s in sessions:
+                                msg += f"• **{s['id']}**: {s['title']} — <{s['url']}>\n"
+                            await message.channel.send(msg[:1900])
+                        elif action == "rename":
+                            if len(args) < 4:
+                                await message.channel.send("❌ Usage: `/web-session rename <provider> <session> <new_name>`")
+                                return
+                            session = args[2]
+                            new_name = " ".join(args[3:])
+                            success = browser_mgr.session_registry.rename_session(provider, session, new_name)
+                            if success:
+                                await message.channel.send(f"✅ Renamed session '{session}' to '{new_name}' for **{provider.upper()}**.")
+                            else:
+                                await message.channel.send(f"❌ Session '{session}' not found for **{provider.upper()}**.")
+                        elif action == "delete":
+                            if len(args) < 3:
+                                await message.channel.send("❌ Usage: `/web-session delete <provider> <session>`")
+                                return
+                            session = args[2]
+                            success = browser_mgr.session_registry.delete_session(provider, session)
+                            if success:
+                                await message.channel.send(f"✅ Removed session '{session}' from registry for **{provider.upper()}**.")
+                            else:
+                                await message.channel.send(f"❌ Session '{session}' not found for **{provider.upper()}**.")
+                        elif action == "switch":
+                            if len(args) < 3:
+                                await message.channel.send("❌ Usage: `/web-session switch <provider> <session>`")
+                                return
+                            session = args[2]
+                            await message.channel.send(f"⏳ Switching active conversation to '{session}'...")
+                            result = await browser_mgr.query(provider, "", session_id_or_name=session)
+                            if result.success:
+                                await message.channel.send(f"✅ Switched active conversation for **{provider.upper()}** to '{session}'.")
+                            else:
+                                await message.channel.send(f"❌ Failed to switch: {result.error}")
+                        elif action == "new":
+                            session_name = args[2] if len(args) > 2 else None
+                            await message.channel.send(f"⏳ Starting new conversation for **{provider.upper()}**...")
+                            result = await browser_mgr.query(provider, "Hello", new_conversation=True)
+                            if result.success:
+                                sessions = browser_mgr.session_registry.get_sessions(provider)
+                                if sessions and session_name:
+                                    latest = sessions[-1]
+                                    browser_mgr.session_registry.rename_session(provider, latest["id"], session_name)
+                                    await message.channel.send(f"✅ Started a fresh conversation for **{provider.upper()}** named '{session_name}'.")
+                                else:
+                                    await message.channel.send(f"✅ Started a fresh conversation for **{provider.upper()}**.")
+                            else:
+                                await message.channel.send(f"❌ Failed to start new chat: {result.error}")
+                        elif action == "history":
+                            if len(args) < 3:
+                                await message.channel.send("❌ Usage: `/web-session history <provider> <session>`")
+                                return
+                            session = args[2]
+                            await message.channel.send(f"⏳ Fetching history for '{session}'...")
+                            result = await browser_mgr.get_history(provider, session)
+                            if result.success:
+                                transcript = result.response
+                                if len(transcript) <= 1800:
+                                    await message.channel.send(f"### History for **{provider.upper()}** session '{session}':\n{transcript}")
+                                else:
+                                    import io
+                                    fp = io.BytesIO(transcript.encode('utf-8'))
+                                    file = discord.File(fp, filename=f"{provider}_history_{session}.md")
+                                    await message.channel.send(f"✅ History transcript for **{provider.upper()}** session '{session}':", file=file)
+                            else:
+                                await message.channel.send(f"❌ Failed to fetch history: {result.error}")
+                        return
+
+                    # 3. /web-llm, /chatgpt, /claude, /gemini, /deepseek text fallback
+                    elif cmd in ["/web-llm", "/chatgpt", "/claude", "/gemini", "/deepseek"]:
+                        provider = "auto"
+                        prompt_str = ""
+                        if cmd == "/chatgpt":
+                            provider = "chatgpt"
+                            prompt_str = " ".join(args)
+                        elif cmd == "/claude":
+                            provider = "claude"
+                            prompt_str = " ".join(args)
+                        elif cmd == "/gemini":
+                            provider = "gemini"
+                            prompt_str = " ".join(args)
+                        elif cmd == "/deepseek":
+                            provider = "deepseek"
+                            prompt_str = " ".join(args)
+                        else:
+                            if len(args) >= 2:
+                                first_arg = args[0].lower()
+                                if first_arg.startswith("provider:"):
+                                    provider = first_arg.split(":", 1)[1].strip()
+                                    prompt_str = " ".join(args[1:])
+                                elif first_arg in ["gemini", "deepseek", "chatgpt", "claude", "auto"]:
+                                    provider = first_arg
+                                    prompt_str = " ".join(args[1:])
+                                else:
+                                    prompt_str = " ".join(args)
+                            elif args:
+                                prompt_str = " ".join(args)
+
+                        if prompt_str.startswith("prompt:"):
+                            prompt_str = prompt_str[7:].strip()
+
+                        # Let's download attachments
+                        local_files = []
+                        if message.attachments:
+                            try:
+                                temp_dir = Path(browser_mgr.config.downloads_dir)
+                                temp_dir.mkdir(parents=True, exist_ok=True)
+                                for att in message.attachments:
+                                    local_path = temp_dir / att.filename
+                                    await att.save(str(local_path))
+                                    local_files.append(str(local_path))
+                                    log("INFO", f"Downloaded text attachment {att.filename} to {local_path}")
+                            except Exception as e:
+                                log("ERROR", f"Failed to download attachments: {e}")
+                                await message.channel.send(f"⚠️ Failed to download attachments: {e}")
+                                return
+
+                        async with message.channel.typing():
+                            try:
+                                await _process_openclaw_web_llm(message.channel.send, provider, prompt_str, message.author.id, file_paths=local_files)
+                            finally:
+                                for fpath in local_files:
+                                    try:
+                                        if os.path.exists(fpath):
+                                            os.remove(fpath)
+                                            log("INFO", f"Cleaned up temporary file: {fpath}")
+                                    except Exception as e:
+                                        log("ERROR", f"Failed to delete temporary file {fpath}: {e}")
+                        return
             else:
                 if not state_manager.check_turn("openclaw"):
                     return
@@ -400,6 +636,10 @@ class OpenClawClient(discord.Client):
                 if has_prefix:
                     user_msg = user_msg[len("/openclaw"):].strip()
 
+                # Fetch recent channel messages as context
+                fetched_history = await get_channel_context_history(message.channel, self, limit=15)
+                # Filter out the current user message if it's already in the fetched history, so it's not duplicated
+                session_history = [h for h in fetched_history if h.get("content") != user_msg and not h.get("content").endswith(user_msg)]
                 is_first = len(session_history) == 0
                 system_prompt = inject_context(user_msg, is_first=is_first)
 
@@ -578,6 +818,7 @@ async def openclaw_cmd(interaction: discord.Interaction, prompt: str):
     provider=[
         app_commands.Choice(name="auto", value="auto"),
         app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="deepseek", value="deepseek"),
         app_commands.Choice(name="chatgpt", value="chatgpt"),
         app_commands.Choice(name="claude", value="claude"),
     ]
@@ -587,6 +828,7 @@ async def slash_web_llm(
     provider: str,
     prompt: str,
     file: discord.Attachment | None = None,
+    session: str | None = None,
 ):
     if not state_manager.check_turn("openclaw"):
         await interaction.response.send_message(
@@ -596,7 +838,7 @@ async def slash_web_llm(
         return
 
     await interaction.response.defer()
-    log("INFO", f"Slash /web-llm from {interaction.user} (provider={provider}): \"{prompt[:100]}\"")
+    log("INFO", f"Slash /web-llm from {interaction.user} (provider={provider}, session={session}): \"{prompt[:100]}\"")
     
     if not browser_mgr:
         await interaction.followup.send("❌ Browser manager is not running.")
@@ -617,8 +859,11 @@ async def slash_web_llm(
             return
 
     try:
-        result = await browser_mgr.query(provider, prompt, file_paths=local_files)
+        result = await browser_mgr.query(provider, prompt, file_paths=local_files, session_id_or_name=session)
         if result.success:
+            global session_history
+            session_history.append({"role": "user", "content": prompt})
+            session_history.append({"role": "assistant", "content": result.response})
             state_manager.transition_by_response(result.response, "openclaw")
             await _send_long(interaction.followup, result.response)
             if hasattr(result, "file_paths") and result.file_paths:
@@ -628,6 +873,14 @@ async def slash_web_llm(
                     await interaction.followup.send(files=files)
                 except Exception as e:
                     await interaction.followup.send(f"❌ Failed to send files: {e}")
+                finally:
+                    for path in result.file_paths:
+                        try:
+                            if os.path.exists(path):
+                                os.remove(path)
+                                log("INFO", f"Cleaned up downloaded file: {path}")
+                        except Exception as delete_err:
+                            log("ERROR", f"Failed to delete downloaded file {path}: {delete_err}")
         else:
             msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
             if result.screenshot_path:
@@ -649,21 +902,131 @@ async def slash_web_llm(
 
 
 @client.tree.command(name="gemini", description="Query Gemini via browser automation")
-@app_commands.describe(prompt="Prompt to send to Gemini", file="Optional file to upload")
-async def slash_gemini(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
-    await slash_web_llm.callback(interaction, "gemini", prompt, file)
+@app_commands.describe(prompt="Prompt to send to Gemini", file="Optional file to upload", session="Registry name or index of an existing chat session to resume")
+async def slash_gemini(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None, session: str | None = None):
+    await slash_web_llm.callback(interaction, "gemini", prompt, file, session)
 
 
 @client.tree.command(name="chatgpt", description="Query ChatGPT via browser automation")
-@app_commands.describe(prompt="Prompt to send to ChatGPT", file="Optional file to upload")
-async def slash_chatgpt(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
-    await slash_web_llm.callback(interaction, "chatgpt", prompt, file)
+@app_commands.describe(prompt="Prompt to send to ChatGPT", file="Optional file to upload", session="Registry name or index of an existing chat session to resume")
+async def slash_chatgpt(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None, session: str | None = None):
+    await slash_web_llm.callback(interaction, "chatgpt", prompt, file, session)
 
 
 @client.tree.command(name="claude", description="Query Claude via browser automation")
-@app_commands.describe(prompt="Prompt to send to Claude", file="Optional file to upload")
-async def slash_claude(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
-    await slash_web_llm.callback(interaction, "claude", prompt, file)
+@app_commands.describe(prompt="Prompt to send to Claude", file="Optional file to upload", session="Registry name or index of an existing chat session to resume")
+async def slash_claude(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None, session: str | None = None):
+    await slash_web_llm.callback(interaction, "claude", prompt, file, session)
+
+
+@client.tree.command(name="deepseek", description="Query DeepSeek via browser automation")
+@app_commands.describe(prompt="Prompt to send to DeepSeek", file="Optional file to upload", session="Registry name or index of an existing chat session to resume")
+async def slash_deepseek(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None, session: str | None = None):
+    await slash_web_llm.callback(interaction, "deepseek", prompt, file, session)
+
+
+@client.tree.command(name="web-session", description="Manage web browser automation chat sessions")
+@app_commands.describe(
+    action="Choice of action: list, rename, delete, switch, new, history",
+    provider="Choice of provider: chatgpt, claude, or gemini",
+    session="The session ID or name (required for rename, delete, switch, new, or history)",
+    new_name="The new name (required for rename)"
+)
+@app_commands.choices(
+    action=[
+        app_commands.Choice(name="list", value="list"),
+        app_commands.Choice(name="rename", value="rename"),
+        app_commands.Choice(name="delete", value="delete"),
+        app_commands.Choice(name="switch", value="switch"),
+        app_commands.Choice(name="new", value="new"),
+        app_commands.Choice(name="history", value="history"),
+    ],
+    provider=[
+        app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="deepseek", value="deepseek"),
+        app_commands.Choice(name="chatgpt", value="chatgpt"),
+        app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_web_session(
+    interaction: discord.Interaction,
+    action: str,
+    provider: str,
+    session: str | None = None,
+    new_name: str | None = None
+):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager is not running.", ephemeral=True)
+        return
+
+    if action == "list":
+        sessions = browser_mgr.session_registry.get_sessions(provider)
+        if not sessions:
+            await interaction.response.send_message(f"No saved sessions for **{provider.upper()}**.", ephemeral=True)
+            return
+        msg = f"Saved chat sessions for **{provider.upper()}**:\n"
+        for s in sessions:
+            msg += f"• **{s['id']}**: {s['title']} — <{s['url']}>\n"
+        await interaction.response.send_message(msg[:1900], ephemeral=True)
+    elif action == "rename":
+        if not session or not new_name:
+            await interaction.response.send_message("❌ Both `session` and `new_name` parameters are required for rename.", ephemeral=True)
+            return
+        success = browser_mgr.session_registry.rename_session(provider, session, new_name)
+        if success:
+            await interaction.response.send_message(f"✅ Renamed session '{session}' to '{new_name}' for **{provider.upper()}**.", ephemeral=True)
+        else:
+            await interaction.response.send_message(f"❌ Session '{session}' not found for **{provider.upper()}**.", ephemeral=True)
+    elif action == "delete":
+        if not session:
+            await interaction.response.send_message("❌ `session` parameter is required for delete.", ephemeral=True)
+            return
+        success = browser_mgr.session_registry.delete_session(provider, session)
+        if success:
+            await interaction.response.send_message(f"✅ Removed session '{session}' from registry for **{provider.upper()}**.", ephemeral=True)
+        else:
+            await interaction.response.send_message(f"❌ Session '{session}' not found for **{provider.upper()}**.", ephemeral=True)
+    elif action == "switch":
+        if not session:
+            await interaction.response.send_message("❌ `session` parameter is required for switch.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        result = await browser_mgr.query(provider, "", session_id_or_name=session)
+        if result.success:
+            await interaction.followup.send(f"✅ Switched active conversation for **{provider.upper()}** to '{session}'.")
+        else:
+            await interaction.followup.send(f"❌ Failed to switch: {result.error}")
+    elif action == "new":
+        await interaction.response.defer(ephemeral=True)
+        result = await browser_mgr.query(provider, "Hello", new_conversation=True)
+        if result.success:
+            sessions = browser_mgr.session_registry.get_sessions(provider)
+            if sessions and session:
+                latest = sessions[-1]
+                browser_mgr.session_registry.rename_session(provider, latest["id"], session)
+                await interaction.followup.send(f"✅ Started a fresh conversation for **{provider.upper()}** named '{session}'.")
+            else:
+                await interaction.followup.send(f"✅ Started a fresh conversation for **{provider.upper()}**.")
+        else:
+            await interaction.followup.send(f"❌ Failed to start new chat: {result.error}")
+    elif action == "history":
+        if not session:
+            await interaction.response.send_message("❌ `session` parameter is required for history.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        result = await browser_mgr.get_history(provider, session)
+        if result.success:
+            transcript = result.response
+            if len(transcript) <= 1800:
+                await interaction.followup.send(f"### History for **{provider.upper()}** session '{session}':\n{transcript}")
+            else:
+                import io
+                import discord
+                fp = io.BytesIO(transcript.encode('utf-8'))
+                file = discord.File(fp, filename=f"{provider}_history_{session}.md")
+                await interaction.followup.send(f"✅ History transcript for **{provider.upper()}** session '{session}':", file=file)
+        else:
+            await interaction.followup.send(f"❌ Failed to fetch history: {result.error}")
 
 
 @client.tree.command(name="login", description="Launch manual login flow for a provider")
@@ -671,6 +1034,7 @@ async def slash_claude(interaction: discord.Interaction, prompt: str, file: disc
 @app_commands.choices(
     provider=[
         app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="deepseek", value="deepseek"),
         app_commands.Choice(name="chatgpt", value="chatgpt"),
         app_commands.Choice(name="claude", value="claude"),
     ]
@@ -702,6 +1066,7 @@ async def slash_login(interaction: discord.Interaction, provider: str):
 @app_commands.choices(
     provider=[
         app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="deepseek", value="deepseek"),
         app_commands.Choice(name="chatgpt", value="chatgpt"),
         app_commands.Choice(name="claude", value="claude"),
     ]
@@ -727,6 +1092,7 @@ async def slash_verify(interaction: discord.Interaction, provider: str):
 @app_commands.choices(
     provider=[
         app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="deepseek", value="deepseek"),
         app_commands.Choice(name="chatgpt", value="chatgpt"),
         app_commands.Choice(name="claude", value="claude"),
     ]
@@ -751,6 +1117,7 @@ async def slash_new_chat(interaction: discord.Interaction, provider: str):
 @app_commands.choices(
     provider=[
         app_commands.Choice(name="gemini", value="gemini"),
+        app_commands.Choice(name="deepseek", value="deepseek"),
         app_commands.Choice(name="chatgpt", value="chatgpt"),
         app_commands.Choice(name="claude", value="claude"),
     ]

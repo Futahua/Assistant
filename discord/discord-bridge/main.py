@@ -24,6 +24,7 @@ sys.path.append(str(_SCRIPT_DIR.parent.parent))
 import state_manager
 from browser_automation.browser_manager import BrowserManager
 from browser_automation.config import BrowserConfig
+from browser_automation.agent_controller import load_experience, load_checkpoint, web_do
 
 
 load_dotenv(override=True)
@@ -949,6 +950,12 @@ async def slash_help(interaction: discord.Interaction):
         "`/web-llm-status` — Show web LLM session health and rate limits\n"
         "`/web-llm-login <provider>` — Launch manual login flow for a provider\n"
         "`/web-llm-session <provider> <action>` — Manage browser sessions (verify, invalidate, new-chat)\n"
+        "`/web-do <objective>` — Autonomous web agent (Wikipedia, Google, Amazon, etc.)\n"
+        "`/web-do-login <url>` — Save login cookies for the agent\n"
+        "`/web-do-logout` — Clear saved agent session\n"
+        "`/web-do-notes <domain>` — Show agent history for a site\n"
+        "`/web-do-trace` — Download last run's step trace\n"
+        "`/web-do-resume` — Resume a cancelled/crashed task\n"
         "`/reset-turn` — Force-reset the turn state\n"
         "`/status-turn` — Show current turn state\n"
         "`/stop` — Stop the bot\n"
@@ -1287,6 +1294,235 @@ async def slash_web_llm_session(interaction: discord.Interaction, provider: str,
 )
 async def slash_login(interaction: discord.Interaction, provider: str):
     await slash_web_llm_login.callback(interaction, provider)
+
+
+async def _send_long(send_func, text: str) -> None:
+    """Send a long message in chunks of ~1900 characters."""
+    for i in range(0, len(text), 1900):
+        try:
+            await send_func(text[i:i+1900])
+        except Exception:
+            pass
+
+
+@tree.command(name="web-do", description="Autonomously browse the web to complete a task")
+@discord.app_commands.describe(
+    objective="What to do (e.g. 'find the price of Logitech MX Master 3S on amazon.com')"
+)
+async def slash_web_do(interaction: discord.Interaction, objective: str):
+    global _cancel_event
+
+    if not state_manager.check_turn("bridge"):
+        await interaction.response.send_message(
+            "⏳ Another bot is processing. Wait or use `/reset-turn`.",
+            ephemeral=True,
+        )
+        return
+
+    if not browser_mgr:
+        await interaction.response.send_message(
+            "❌ Browser manager not running.", ephemeral=True
+        )
+        return
+
+    await interaction.response.defer()
+
+    _cancel_event = asyncio.Event()
+    local_cancel = _cancel_event
+
+    async def send_progress(msg: str):
+        try:
+            await interaction.followup.send(msg, ephemeral=False)
+        except Exception:
+            pass
+
+    async with browser_mgr._agent_lock:
+        try:
+            result = await web_do(
+                objective,
+                browser_mgr,
+                cancel_token=local_cancel,
+                progress_cb=send_progress,
+            )
+            state_manager.transition_by_response(result, "bridge")
+            await _send_long(interaction.followup.send, result)
+        except Exception as e:
+            log(f"/web-do slash error: {e}")
+            try:
+                await interaction.followup.send(f"❌ Web agent crashed: {e}")
+            except Exception:
+                pass
+
+
+@tree.command(name="web-do-login", description="Save login cookies for the web agent")
+@discord.app_commands.describe(url="The login page URL (e.g. https://reddit.com/login)")
+async def slash_web_do_login(interaction: discord.Interaction, url: str):
+    whitelist = [893349421893451818]
+    if interaction.user.id not in whitelist:
+        await interaction.response.send_message("❌ Unauthorized.", ephemeral=True)
+        return
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager not running.", ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True)
+    await interaction.followup.send(
+        f"🔐 Opening login page: {url}\n"
+        f"Please log in on the host machine within **5 minutes**.\n"
+        f"The bot will detect when you are redirected away from the login page.",
+        ephemeral=True,
+    )
+    try:
+        success = await browser_mgr.web_do_login(url)
+        if success:
+            await interaction.followup.send(
+                "✅ Login session saved. Future `/web-do` runs will use these credentials.",
+                ephemeral=True,
+            )
+        else:
+            await interaction.followup.send(
+                "❌ Login timed out or failed. Try again.",
+                ephemeral=True,
+            )
+    except Exception as e:
+        log(f"/web-do-login error: {e}")
+        try:
+            await interaction.followup.send(f"❌ Error: {e}", ephemeral=True)
+        except Exception:
+            pass
+
+
+@tree.command(name="web-do-logout", description="Clear saved web agent login session")
+async def slash_web_do_logout(interaction: discord.Interaction):
+    whitelist = [893349421893451818]
+    if interaction.user.id not in whitelist:
+        await interaction.response.send_message("❌ Unauthorized.", ephemeral=True)
+        return
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager not running.", ephemeral=True)
+        return
+    removed = await browser_mgr.web_do_logout()
+    if removed:
+        await interaction.response.send_message(
+            "✅ Agent session cleared. Future runs will use a clean incognito context.",
+            ephemeral=True,
+        )
+    else:
+        await interaction.response.send_message(
+            "ℹ️ No saved agent session found. Already clean.",
+            ephemeral=True,
+        )
+
+
+@tree.command(name="web-do-notes", description="Show agent experience notes for a domain")
+@discord.app_commands.describe(domain="Domain to look up (e.g. amazon.com)")
+async def slash_web_do_notes(interaction: discord.Interaction, domain: str):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager not running.", ephemeral=True)
+        return
+    experience_path = browser_mgr.config.sessions_dir / "agent_experience.json"
+    exp = load_experience(experience_path, domain)
+    if not exp:
+        await interaction.response.send_message(
+            f"ℹ️ No experience notes for **{domain}**. "
+            f"Notes are collected automatically after each `/web-do` run.",
+            ephemeral=True,
+        )
+        return
+    lines = [f"**Agent notes for {domain}:**"]
+    lines.append(f"• Successes: {exp.get('success_count', 0)}")
+    lines.append(f"• Failures: {exp.get('failure_count', 0)}")
+    lines.append(f"• Last outcome: {exp.get('last_outcome', 'unknown')}")
+    lines.append(f"• Last seen: {exp.get('last_seen', 'unknown')}")
+    blocks = exp.get("block_types", [])
+    if blocks:
+        lines.append(f"• Known blocks: {', '.join(blocks)}")
+    await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+
+@tree.command(name="web-do-trace", description="Get the trace file from the last web agent run")
+async def slash_web_do_trace(interaction: discord.Interaction):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager not running.", ephemeral=True)
+        return
+    traces_dir = browser_mgr.config.downloads_dir / "agent_traces"
+    if not traces_dir.exists():
+        await interaction.response.send_message(
+            "ℹ️ No traces found. Traces are created after each `/web-do` run.",
+            ephemeral=True,
+        )
+        return
+    trace_files = sorted(traces_dir.glob("agent_trace_*.txt"), reverse=True)
+    if not trace_files:
+        await interaction.response.send_message("ℹ️ No trace files found.", ephemeral=True)
+        return
+    latest = trace_files[0]
+    await interaction.response.defer(ephemeral=True)
+    try:
+        await interaction.followup.send(
+            f"📋 Last trace: `{latest.name}`",
+            file=discord.File(str(latest), filename=latest.name),
+            ephemeral=True,
+        )
+    except Exception as e:
+        await interaction.followup.send(f"❌ Failed to send trace: {e}", ephemeral=True)
+
+
+@tree.command(name="web-do-resume", description="Resume last /web-do task from checkpoint")
+async def slash_web_do_resume(interaction: discord.Interaction):
+    global _cancel_event
+
+    if not state_manager.check_turn("bridge"):
+        await interaction.response.send_message("⏳ Another bot is processing.", ephemeral=True)
+        return
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager not running.", ephemeral=True)
+        return
+
+    checkpoint_path = browser_mgr.config.sessions_dir / "agent_checkpoint.json"
+    state = load_checkpoint(checkpoint_path)
+
+    if not state:
+        await interaction.response.send_message(
+            "ℹ️ No checkpoint found. Run a `/web-do` task first.",
+            ephemeral=True,
+        )
+        return
+
+    objective = state.get("objective", "Unknown objective")
+    step = state.get("step", 1)
+
+    await interaction.response.defer()
+    await interaction.followup.send(
+        f"♻️ **Resuming from step {step}**\n*{objective[:100]}*",
+        ephemeral=False,
+    )
+
+    _cancel_event = asyncio.Event()
+    local_cancel = _cancel_event
+
+    async def send_progress(msg: str):
+        try:
+            await interaction.followup.send(msg, ephemeral=False)
+        except Exception:
+            pass
+
+    async with browser_mgr._agent_lock:
+        try:
+            result = await web_do(
+                objective,
+                browser_mgr,
+                cancel_token=local_cancel,
+                progress_cb=send_progress,
+                resume=True,
+            )
+            state_manager.transition_by_response(result, "bridge")
+            await _send_long(interaction.followup.send, result)
+        except Exception as e:
+            log(f"/web-do-resume error: {e}")
+            try:
+                await interaction.followup.send(f"❌ Resume failed: {e}")
+            except Exception:
+                pass
 
 
 @tree.command(name="verify", description="Verify browser session health for a provider")
@@ -2046,7 +2282,47 @@ async def on_message(message):
                 )
                 return
                 
-            # 10. /help
+            # 10. /web-do
+            elif cmd == "/web-do":
+                if not args:
+                    await message.channel.send("❌ Usage: `/web-do <objective>`")
+                    return
+                if not browser_mgr:
+                    await message.channel.send("❌ Browser manager not running.")
+                    return
+
+                global _cancel_event
+                _cancel_event = asyncio.Event()
+                local_cancel = _cancel_event
+                objective_str = " ".join(args)
+
+                async def send_progress_msg(msg: str):
+                    try:
+                        await message.channel.send(msg)
+                    except Exception:
+                        pass
+
+                await message.channel.send(
+                    f"🌐 **Starting web agent**\n*{objective_str[:100]}*\nThis may take 1\u20135 minutes..."
+                )
+
+                async with browser_mgr._agent_lock:
+                    async with message.channel.typing():
+                        try:
+                            result = await web_do(
+                                objective_str,
+                                browser_mgr,
+                                cancel_token=local_cancel,
+                                progress_cb=send_progress_msg,
+                            )
+                            state_manager.transition_by_response(result, "bridge")
+                            await _send_long(message.channel.send, result)
+                        except Exception as e:
+                            log(f"/web-do msg error: {e}")
+                            await message.channel.send(f"❌ Web agent error: {e}")
+                return
+
+            # 11. /help
             elif cmd == "/help":
                 help_text = (
                     "**Available text commands in DMs:**\n"
@@ -2059,6 +2335,12 @@ async def on_message(message):
                     "`/web-llm-status` — Show web LLM session health and rate limits\n"
                     "`/web-llm-login <provider>` — Launch manual login flow for a provider\n"
                     "`/web-llm-session <provider> <action>` — Manage browser sessions (verify, invalidate, new-chat)\n"
+                    "`/web-do <objective>` — Autonomous web agent (Wikipedia, Google, Amazon, etc.)\n"
+                    "`/web-do-login <url>` — Save login cookies for the agent\n"
+                    "`/web-do-logout` — Clear saved agent session\n"
+                    "`/web-do-notes <domain>` — Show agent history for a site\n"
+                    "`/web-do-trace` — Download last run's step trace\n"
+                    "`/web-do-resume` — Resume a cancelled/crashed task\n"
                     "`/reset-turn` — Force-reset the turn state\n"
                     "`/status-turn` — Show current turn state\n"
                     "`/help` — Show this message"

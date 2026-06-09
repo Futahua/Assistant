@@ -6,6 +6,7 @@ This is a master index of all documentation, manuals, setup instructions, and sp
 
 ## 📖 1. Core Manuals & Guides
 
+*   **[CURRENT-WORKFLOW.md](file:///d:/LapSlop%20brotherhood/Programs/Assistant/CURRENT-WORKFLOW.md)** — **Code-Verified Source of Truth**. Current runtime topology, command flows, browser automation providers, Antigravity desktop action layer, turn-state behavior, and known doc/code drift.
 *   **[assistant_manual.md](file:///d:/LapSlop%20brotherhood/Programs/Assistant/assistant_manual.md)** — **Primary User Guide**. Introduces the bots, explains how to start/stop the network via scripts, lists slash commands, and provides basic troubleshooting steps.
 *   **[replication.md](file:///d:/LapSlop%20brotherhood/Programs/Assistant/replication.md)** — **Replication & Setup Guide**. Step-by-step instructions to clone the assistant ecosystem, recreate virtual environments, download Playwright, copy directories, and verify session keys on a new machine.
 
@@ -20,7 +21,11 @@ This is a master index of all documentation, manuals, setup instructions, and sp
 *   **[discord/discord-bridge/OBSERVATIONS.md](file:///d:/LapSlop%20brotherhood/Programs/Assistant/discord/discord-bridge/OBSERVATIONS.md)** — Core design observations, pitfalls, and learnings during bridge development.
 
 ### State & Relay Management
-*   **[discord/RELAY.md](file:///d:/LapSlop%20brotherhood/Programs/Assistant/discord/RELAY.md)** — **Collaborative Network & Command Relay**. Technical specification of the turn-based state machine (`state_manager.py`) to prevent infinite bot loops, and the file-based (`antigravity_in.json`/`antigravity_out.json`) command relay.
+*   **[discord/RELAY.md](file:///d:/LapSlop%20brotherhood/Programs/Assistant/discord/RELAY.md)** — **Collaborative Network & Command Relay**. Technical specification of the turn-based state machine (`state_manager.py`) and current Antigravity relay path through `desktop_action_layer.py`.
+
+### Browser Automation
+*   **[discord/browser_automation/browser_manager.py](file:///d:/LapSlop%20brotherhood/Programs/Assistant/discord/browser_automation/browser_manager.py)** — Provider registry and query orchestration for ChatGPT, Claude, Gemini, and DeepSeek browser automation.
+*   **[discord/browser_automation/deepseek_adapter.py](file:///d:/LapSlop%20brotherhood/Programs/Assistant/discord/browser_automation/deepseek_adapter.py)** — DeepSeek web UI adapter, including authentication checks, DeepThink toggle, response extraction, and history extraction.
 
 ---
 

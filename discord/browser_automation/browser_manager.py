@@ -5,6 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
+import signal
+import subprocess
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -174,6 +177,11 @@ class BrowserManager:
         for provider in self.adapters:
             self.locks[provider] = asyncio.Lock()
 
+        # Agent page state (used by /web-do)
+        self._agent_page = None
+        self._agent_context = None
+        self._agent_lock = asyncio.Lock()
+
         self._initialized = True
         logger.info("BrowserManager initialized successfully")
 
@@ -182,6 +190,27 @@ class BrowserManager:
         if self.browser is not None:
             logger.warning("BrowserManager is already running")
             return
+
+        # Stale Chromium cleanup: kill any process holding port 9223
+        try:
+            ps_result = subprocess.run(
+                [
+                    "powershell", "-NoProfile", "-Command",
+                    "(Get-NetTCPConnection -LocalPort 9223 -State Listen "
+                    "-ErrorAction SilentlyContinue).OwningProcess",
+                ],
+                capture_output=True, text=True, timeout=5,
+            )
+            pid_str = ps_result.stdout.strip()
+            if pid_str and pid_str.isdigit():
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", pid_str],
+                    capture_output=True, timeout=5,
+                )
+                logger.info("Killed stale Chromium PID %s on port 9223", pid_str)
+                await asyncio.sleep(1.5)
+        except Exception as cleanup_err:
+            logger.warning("Stale Chromium cleanup failed (non-fatal): %s", cleanup_err)
 
         logger.info("Starting BrowserManager (headless=%s) ...", self.config.headless)
         self.playwright = await async_playwright().start()
@@ -209,6 +238,8 @@ class BrowserManager:
             except Exception as e:
                 logger.exception("[%s] Failed to create context, continuing: %s", provider, e)
 
+        self._setup_signal_handlers()
+
     async def stop(self) -> None:
         """Gracefully shut down all open pages, contexts, and clean up browser connections."""
         logger.info("Stopping BrowserManager ...")
@@ -231,6 +262,21 @@ class BrowserManager:
             except Exception:
                 pass
         self.contexts.clear()
+
+        # Close agent page and context
+        if self._agent_page and not self._agent_page.is_closed():
+            try:
+                await self._agent_page.close()
+            except Exception:
+                pass
+        self._agent_page = None
+
+        if self._agent_context:
+            try:
+                await self._agent_context.close()
+            except Exception:
+                pass
+        self._agent_context = None
 
         # Close browser (only if we launched it ourselves)
         if self.browser:
@@ -298,6 +344,159 @@ class BrowserManager:
                     raise
 
         return self.pages[provider]
+
+    async def get_agent_page(self) -> Page:
+        """Get or create the dedicated agent page for /web-do.
+
+        Uses a separate incognito browser context \u2014 isolated from all provider
+        sessions so agent navigation cannot contaminate chat cookies or state.
+        """
+        if self.browser is None or not self.browser.is_connected:
+            await self.stop()
+            await self.start()
+
+        if self._agent_context is None:
+            storage_state_path = self.config.sessions_dir / "agent_session.json"
+            storage_kwargs = {}
+            if storage_state_path.exists():
+                storage_kwargs["storage_state"] = str(storage_state_path)
+                logger.info("Agent context: loading saved session from %s", storage_state_path)
+
+            self._agent_context = await self.browser.new_context(
+                user_agent=(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                    "AppleWebKit/537.36 (KHTML, like Gecko) "
+                    "Chrome/124.0.0.0 Safari/537.36"
+                ),
+                viewport={"width": 1920, "height": 1080},
+                **storage_kwargs,
+            )
+
+        if self._agent_page is None or self._agent_page.is_closed():
+            self._agent_page = await self._agent_context.new_page()
+            from .stealth import apply_stealth
+            await apply_stealth(self._agent_page)
+            await self._agent_page.bring_to_front()
+            logger.info("Agent page created (connected=%s)", self.browser.is_connected)
+
+        return self._agent_page
+
+    async def web_do_login(self, url: str) -> bool:
+        """Navigate agent page to url and wait for manual login, then save cookies."""
+        if self.browser is None or not self.browser.is_connected:
+            await self.stop()
+            await self.start()
+
+        page = await self.get_agent_page()
+
+        try:
+            logger.info("web_do_login: navigating to %s", url)
+            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+        except Exception as e:
+            logger.error("web_do_login: navigation failed: %s", e)
+            return False
+
+        logger.info("web_do_login: waiting up to 5 minutes for manual login...")
+
+        deadline = time.time() + 300
+        initial_url = page.url
+
+        while time.time() < deadline:
+            await asyncio.sleep(3)
+            current = page.url
+            if current != initial_url and "login" not in current.lower() and "signin" not in current.lower():
+                logger.info("web_do_login: login detected \u2014 URL changed to %s", current)
+                break
+        else:
+            logger.warning("web_do_login: timed out waiting for login")
+            return False
+
+        try:
+            self.config.ensure_dirs()
+            storage_path = self.config.sessions_dir / "agent_session.json"
+            await self._agent_context.storage_state(path=str(storage_path))
+            logger.info("web_do_login: session saved to %s", storage_path)
+
+            if self._agent_page and not self._agent_page.is_closed():
+                await self._agent_page.close()
+            self._agent_page = None
+            await self._agent_context.close()
+            self._agent_context = None
+
+            return True
+        except Exception as e:
+            logger.error("web_do_login: failed to save session: %s", e)
+            return False
+
+    async def web_do_logout(self) -> bool:
+        """Delete saved agent session cookies and reset the agent context."""
+        storage_path = self.config.sessions_dir / "agent_session.json"
+        removed = False
+
+        try:
+            if storage_path.exists():
+                storage_path.unlink()
+                removed = True
+                logger.info("web_do_logout: deleted %s", storage_path)
+        except Exception as e:
+            logger.error("web_do_logout: failed to delete session file: %s", e)
+
+        if self._agent_page and not self._agent_page.is_closed():
+            try:
+                await self._agent_page.close()
+            except Exception:
+                pass
+        self._agent_page = None
+
+        if self._agent_context:
+            try:
+                await self._agent_context.close()
+            except Exception:
+                pass
+        self._agent_context = None
+
+        return removed
+
+    def _setup_signal_handlers(self) -> None:
+        import signal as _signal
+        import sys as _sys
+
+        def _cleanup(signum, frame):
+            try:
+                subprocess.run(
+                    ["taskkill", "/F", "/IM", "chrome.exe", "/T"],
+                    capture_output=True, timeout=5,
+                )
+            except Exception:
+                pass
+            _sys.exit(0)
+
+        for sig in (_signal.SIGTERM, _signal.SIGINT):
+            try:
+                _signal.signal(sig, _cleanup)
+            except (OSError, ValueError):
+                pass
+
+    async def logout(self, provider: str) -> bool:
+        """Navigate to the provider's logout URL to clear session."""
+        logout_urls = {
+            "chatgpt": "https://chatgpt.com/logout",
+            "claude": "https://claude.ai/logout",
+            "gemini": "https://accounts.google.com/Logout",
+            "deepseek": "https://chat.deepseek.com/logout",
+        }
+        url = logout_urls.get(provider)
+        if not url:
+            raise ValueError(f"No logout URL for provider: {provider}")
+        try:
+            page = await self.get_page(provider)
+            await page.goto(url, wait_until="domcontentloaded", timeout=15000)
+            await asyncio.sleep(2)
+            logger.info("[%s] Logged out via %s", provider, url)
+            return True
+        except Exception as e:
+            logger.error("[%s] Logout failed: %s", provider, e)
+            return False
 
     async def login(self, provider: str) -> bool:
         """Launch the visible manual login flow for a provider."""

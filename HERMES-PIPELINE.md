@@ -6,6 +6,7 @@
 |---------|---------|----------|
 | **WebUI** | `python server.py` | Web interface at `http://127.0.0.1:8787` |
 | **Gateway** | `hermes.exe gateway run` | Discord (and other messaging) bot |
+| **Desktop Action Layer** | `desktop_action_layer.py` | Antigravity relay executor driven through Chromium CDP |
 | **Nous Keepalive** | `nous_keepalive.py` (scheduled task) | Auto-refresh Nous tokens every 5 min |
 
 Each service spawns 2 Python processes: a bootstrap (venv) -> worker (uv). This is normal.
@@ -22,6 +23,8 @@ Windows Boot
                  └─ Monitor loop (every 30s, restarts if crashed)
 ```
 
+The Discord stack launcher at `Assistant\discord\discord-bridge\start_all.ps1` has its own four-component startup path: Gateway, RoketPunchaBluu Bridge/OpenCode, OpenClaw, and Desktop Action Layer. See `CURRENT-WORKFLOW.md` for the code-verified Discord workflow.
+
 ## Files
 
 | File | Purpose |
@@ -32,6 +35,12 @@ Windows Boot
 | `starthermeswebui.bat` | Old entry point, now calls `start_all.ps1` |
 | `logs/gateway_out.log` | Gateway stdout |
 | `logs/gateway_err.log` | Gateway stderr |
+
+## Hermes Home Caveat
+
+The WebUI launcher sets `HERMES_HOME` to `%LOCALAPPDATA%\hermes`. The Discord Bridge/OpenClaw code defaults to `D:\LapSlop brotherhood\Programs\HermesAI\.hermes` unless overridden, while this repo's local Hermes data is under `D:\LapSlop brotherhood\Programs\Assistant\HermesAI\.hermes`.
+
+The Discord `start_all.ps1` computes a PowerShell `$HERMES_HOME` variable, but current code does not export it as `$env:HERMES_HOME` for child processes. If WebUI/Gateway memory differs from Bridge/OpenClaw memory, check the active `HERMES_HOME` first.
 
 ## Scheduled Tasks
 

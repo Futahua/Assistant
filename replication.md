@@ -32,6 +32,8 @@ cd discord/browser_automation
 powershell.exe -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
+Current browser automation providers are `gemini`, `deepseek`, `chatgpt`, and `claude`. The provider registry lives in `discord/browser_automation/browser_manager.py`.
+
 ---
 
 ## ⚙️ Step 2: Local Configuration & Secrets (`.env`)
@@ -72,7 +74,18 @@ Saved browser cookies and tokens (`sessions/*.json`) are not committed to Git. T
 3. A headful browser window will appear on the new machine's desktop.
 4. **Log in manually** to your account (Google, OpenAI, or Anthropic).
 5. Once inside the chat UI, the bot will detect the active input field, save the session state locally to `discord/browser_automation/sessions/gemini.json`, and close the window.
-6. Repeat this step for `chatgpt` and `claude`.
+6. Repeat this step for `chatgpt`, `claude`, and `deepseek`.
+
+For DeepSeek, prefer the newer slash command:
+```
+/login provider: deepseek
+```
+
+You can also run the standalone login helper locally:
+```powershell
+cd "D:\LapSlop brotherhood\Programs\Assistant\discord"
+.\discord-openclaw\.venv\Scripts\python.exe .\browser_automation\run_login.py deepseek
+```
 
 ---
 
@@ -85,3 +98,5 @@ cd discord/discord-bridge
 ```
 
 In Discord, use `/web-llm-status` to verify that all automation providers are authenticated and ready.
+
+Current `start_all.ps1` starts Hermes Gateway, RoketPunchaBluu Bridge/OpenCode, OpenClaw, and `discord/desktop_action_layer.py`. Use `/status-turn` and `/reset-turn` if the shared turn state is stuck after restoring a machine.

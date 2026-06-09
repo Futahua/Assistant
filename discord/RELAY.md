@@ -1,46 +1,28 @@
-# Collaborative Bot Network & Antigravity Command Relay: Technical Specification
+# Collaborative Bot Network, Turn State, And Antigravity Relay
 
-This document provides a detailed architectural specification of the 3-bot Discord collaborative agent network, the turn-based state machine, and the Antigravity command relay. It is prepared for technical and architectural review.
+This document describes the current shared turn-state machine and Antigravity relay implementation.
 
----
+## 1. Network Participants
 
-## 1. Network Topology & Components
+The Discord network uses three bot turn IDs plus a separate desktop action process:
 
-The network runs three distinct bot/gateway instances on a Windows host machine:
+| Runtime | Turn ID | Code | Role |
+|---|---|---|---|
+| Im Minkook / Hermes Gateway | `gateway` | `hermes_cli.main gateway run` | Main orchestrator and Hermes Discord gateway. |
+| RoketPunchaBluu / Bridge | `bridge` | `discord-bridge/main.py` | OpenCode, browser LLM automation, Antigravity relay owner. |
+| OpenClaw / FASHION | `openclaw` | `discord-openclaw/main.py` | Cerebras model bot with browser automation fallback. |
+| Desktop Action Layer | none | `desktop_action_layer.py` | Polls relay files and drives Antigravity desktop UI through CDP. |
 
-1. **Im Minkook (Gateway Bot)**:
-   - **Role**: Entrypoint gateway.
-   - **Framework**: Built on the Hermes gateway platform.
-   - **Function**: Handles primary platform routing, relays messages to/from the local Hermes agent, and triggers when mentioned or in DMs.
-   - **Turn ID**: `gateway`
+## 2. Turn State Machine
 
-2. **FASHION (OpenClaw Bot)**:
-   - **Role**: Agent execution bot.
-   - **Framework**: OpenClaw.
-   - **Function**: Performs specialized agent-based reasoning and tasks.
-   - **Turn ID**: `fashion`
+Turn state is implemented in `discord/state_manager.py` and persisted to:
 
-3. **RoketPunchaBluu (Bridge Bot)**:
-   - **Role**: Execution bridge.
-   - **Framework**: Integrates with local headless OpenCode servers.
-   - **Function**: Runs local Python scripts and commands on the host machine. Intercepts the `antigravity` command prefix to route requests to the Antigravity relay.
-   - **Turn ID**: `bridge`
+```text
+discord/network_state.json
+```
 
----
+State schema:
 
-## 2. Hardened Turn State Machine (`state_manager.py`)
-
-To prevent multiple bots from replying simultaneously, causing race conditions or infinite conversational loops, the network is governed by a file-based state machine implemented in `discord/state_manager.py`.
-
-### Key Design Pillars:
-* **Atomic Writes**: State updates write to a temporary file (`state_*.tmp`) in the same directory, which is flushed to disk via `os.fsync()` and atomically renamed to `network_state.json`. This prevents file corruption.
-* **Transient File Lock Retries**: File operations employ exponential backoff with jitter to handle read/write conflicts gracefully.
-* **Turn Expiry**: Active turns expire after **3 minutes** (180 seconds). If expired, the state machine resets the turn back to `"user"`, unblocking the network.
-* **Strict Mention Parsing**: Handoffs are only triggered using exact regex parsing for Discord numeric mentions: `<@!?(\d+)>`. Literal text (e.g. `@FASHION`) is ignored to prevent false handoffs.
-* **Self-Mention Guard**: A bot cannot hand off a turn to itself.
-* **Loop Breaker**: A hop-counter is attached to the state. If the turn passes between bots more than **4 times** without a human user message, the turn is automatically locked back to `"user"`.
-
-### State Schema (`network_state.json`):
 ```json
 {
   "active_turn": "user",
@@ -50,83 +32,185 @@ To prevent multiple bots from replying simultaneously, causing race conditions o
 }
 ```
 
----
+Valid `active_turn` values:
 
-## 3. Antigravity Command Relay
-
-The command relay is a bridge between the Discord chat interface (RoketPunchaBluu) and the Antigravity AI coding assistant executing on the host machine.
-
-### Complete Sequence Diagram:
-
-```
-[ Discord Channel ]           [ RoketPunchaBluu ]          [ Shared Disk ]         [ Antigravity Agent ]
-        │                             │                           │                          │
-        │─── User sends command ─────>│                           │                          │
-        │    "antigravity git status" │                           │                          │
-        │                             │─── Write input JSON ─────>│                          │
-        │                             │    (antigravity_in.json)  │                          │
-        │<── Acknowledge with ID ─────│                           │                          │
-        │                             │                           │                          │
-        │                             │                           │── Polled every 1m ──────>│
-        │                             │                           │   (status: "pending")    │
-        │                             │                           │                          │
-        │                             │                           │                          │── Execute command
-        │                             │                           │                          │   ("git status")
-        │                             │                           │                          │
-        │                             │                           │<── Write output JSON ────│
-        │                             │                           │    (antigravity_out.json)│
-        │                             │                           │                          │
-        │                             │                           │── Mark input status ────>│
-        │                             │                           │   "completed"            │
-        │                             │                           │                          │
-        │                             │◄── Polls every 2s ────────│                          │
-        │                             │    (detects output)       │                          │
-        │                             │                           │                          │
-        │◄── Send formatted output ───│                           │                          │
-        │                             │                           │                          │
+```text
+user
+gateway
+bridge
+openclaw
 ```
 
-### 4. Relay File Schemas
+Rules:
 
-1. **Input File** (`antigravity_in.json`):
-   ```json
-   {
-     "id": "1780630358.979185",
-     "status": "pending",
-     "command": "document the relay system so I can ask a sota if its really good enough",
-     "timestamp": 1780630358.9797928
-   }
-   ```
-   *Note: Upon successful execution, Antigravity updates the `"status"` key to `"completed"`.*
+- `user` means any bot may respond to a human-triggered prompt.
+- A bot may respond when `active_turn` equals its own turn ID.
+- Stale non-user turns expire after 180 seconds.
+- Bot-to-bot handoffs increment `hop_count`.
+- After 4 bot-to-bot hops, the state resets to `user`.
+- State writes use temp-file plus `os.fsync()` plus `os.replace()`.
+- Reads/writes retry on transient Windows file sharing errors.
+- Corrupt JSON is auto-repaired back to a default state.
 
-2. **Output File** (`antigravity_out.json`):
-   ```json
-   {
-     "id": "1780630358.979185",
-     "status": "completed",
-     "output": "<command stdout / stderr or answer text>",
-     "timestamp": 1780630412.35
-   }
-   ```
+## 3. Mention-Based Handoff
 
----
+`state_manager.transition_by_response(response_text, sender_name)` scans the bot response for exact Discord numeric mentions:
 
-## 5. Potential Bottlenecks, Risks, & Edge Cases
+```text
+<@1511680739559739392>
+<@!1511680739559739392>
+```
 
-When submitting this architecture to a SOTA LLM for review, ask them to evaluate the following potential improvements:
+The first recognized bot mention wins. Literal names such as `@FASHION`, `@RoketPunchaBluu`, or `Im Minkook` do not cause a handoff.
 
-1. **Single-Item Queue Bottleneck**:
-   - `antigravity_in.json` behaves as a single-item queue. If two users send `antigravity <command>` concurrently, the second command will overwrite the first, resulting in lost execution requests.
-   - *Alternative*: Convert the JSON file into a append-only log/list queue or use file directories (`/requests/*.json`) to handle concurrent requests.
+Known IDs:
 
-2. **Polling Latency**:
-   - The Antigravity cron runs on a `*/1 * * * *` (1 minute) schedule. A user command may wait up to 59 seconds before the agent wakes up to process it.
-   - *Alternative*: Run a persistent background watcher process utilizing `watchdog` to detect modifications on `antigravity_in.json` instantly.
+| Bot | Discord ID | Turn ID |
+|---|---:|---|
+| Im Minkook | `1497085263288074350` | `gateway` |
+| RoketPunchaBluu | `1511680739559739392` | `bridge` |
+| OpenClaw / FASHION | `1512128614777360454` | `openclaw` |
 
-3. **Security Boundary / Remote Code Execution (RCE)**:
-   - Antigravity possesses `run_command` privileges. Executing arbitrary commands sent via Discord could allow full control over the host machine if Discord credentials or access permissions are compromised.
-   - *Alternative*: Add an command allowlist, restrict execution directory, or run the command execution inside an isolated container sandbox.
+Useful Discord commands:
 
-4. **Error Propagation**:
-   - If a shell command blocks infinitely (e.g. waits for user input `[Y/n]`), both the cron execution and the Discord polling loops will time out.
-   - *Alternative*: Enforce a strict command execution timeout inside the agent's shell runner.
+```text
+/status-turn
+/reset-turn
+```
+
+## 4. Antigravity Relay
+
+The Antigravity relay currently uses two JSON files plus a live desktop action process.
+
+Relay files:
+
+```text
+discord/antigravity_in.json
+discord/antigravity_out.json
+discord/.antigravity.lock
+```
+
+Bridge relay handler:
+
+```text
+discord/discord-bridge/main.py
+```
+
+Desktop executor:
+
+```text
+discord/desktop_action_layer.py
+```
+
+### Current Flow
+
+```text
+Discord user
+  -> sends "antigravity <command>" or Bridge Antigravity slash command
+  -> Bridge checks hardcoded user whitelist
+  -> Bridge writes antigravity_in.json with id/status/action/command
+  -> Desktop Action Layer polls every 1 second
+  -> Desktop Action Layer reads Antigravity DevToolsActivePort
+  -> connects to Antigravity through Chromium CDP
+  -> drives the desktop app UI
+  -> writes antigravity_out.json
+  -> Bridge polls output and posts result to Discord
+```
+
+### Input Schema
+
+```json
+{
+  "id": "1780630358.979185",
+  "status": "pending",
+  "action": "prompt",
+  "command": "explain this code",
+  "timestamp": 1780630358.9797928
+}
+```
+
+Supported `action` values:
+
+```text
+prompt
+status
+new-chat
+history
+```
+
+### Output Schema
+
+Success:
+
+```json
+{
+  "id": "1780630358.979185",
+  "status": "completed",
+  "output": "Antigravity response text",
+  "timestamp": 1780630412.35
+}
+```
+
+Failure:
+
+```json
+{
+  "id": "1780630358.979185",
+  "status": "failed",
+  "error": "Error message",
+  "timestamp": 1780630412.35
+}
+```
+
+## 5. Relay Commands
+
+Text command:
+
+```text
+antigravity <command>
+```
+
+Slash commands:
+
+```text
+/antigravity-status
+/antigravity-history
+/antigravity-new-chat
+/antigravity-model
+```
+
+The Bridge auto-detects special text commands:
+
+```text
+antigravity status
+antigravity history
+antigravity transcript
+antigravity new-chat
+antigravity reset
+```
+
+## 6. Current Risks And Limits
+
+### Single Active Request File
+
+The relay still uses one input file and one output file. Bridge has a lock file plus retry/re-submit logic if another request overwrites the pending request, but this is not a durable multi-item queue.
+
+Better future design: one file per request in a `requests/` directory, or a real queue/database.
+
+### Desktop UI Dependency
+
+`desktop_action_layer.py` depends on the Antigravity desktop app exposing a Chromium DevTools port at:
+
+```text
+C:\Users\admin\AppData\Roaming\Antigravity\DevToolsActivePort
+```
+
+If Antigravity is closed or changes its DOM selectors, relay actions fail.
+
+### Security Boundary
+
+Antigravity commands can drive a local desktop coding assistant. Bridge currently protects this path with a hardcoded Discord user ID whitelist. If Discord access or the bot token is compromised, this is a sensitive local automation surface.
+
+### Timeout Behavior
+
+Bridge waits up to `RELAY_MAX_WAIT` seconds for a response. The desktop action layer may wait longer internally for Antigravity generation. Long-running or blocked UI actions can still stall practical execution.
