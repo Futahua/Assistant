@@ -13,9 +13,74 @@ import urllib.request
 import urllib.error
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
+
+
+async def _async_urlopen(req: urllib.request.Request, timeout: int = 5) -> object:
+    """Non-blocking wrapper around urllib.request.urlopen."""
+    return await asyncio.to_thread(urllib.request.urlopen, req, timeout=timeout)
+
+
+# ── AgentContext ──────────────────────────────────────────────────────
+
+@dataclass
+class AgentContext:
+    """Bundles agent execution state to avoid growing parameter lists."""
+    page: Any
+    objective: str
+    history: list
+    notebook: dict
+    config: Any
+    screenshots_dir: str
+    console_capture: 'ConsoleCapture | None' = None
+    cancel_token: 'asyncio.Event | None' = None
+    trace_entries: list = field(default_factory=list)
+    what_succeeded: list = field(default_factory=list)
+    last_extract: str = ""
+    seen_states: list = field(default_factory=list)
+
+
+class ConsoleCapture:
+    """Captures browser console logs with bounded storage."""
+
+    def __init__(self, page: Any, maxlen: int = 500):
+        self._logs: deque = deque(maxlen=maxlen)
+        self._page = page
+        self._handler = None
+        self._attach()
+
+    def _attach(self):
+        async def _on_console(msg):
+            self._logs.append({
+                "type": msg.type,
+                "text": msg.text,
+                "time": time.time(),
+            })
+        self._handler = _on_console
+        self._page.on("console", _on_console)
+
+    def detach(self):
+        if self._handler and self._page:
+            try:
+                self._page.remove_listener("console", self._handler)
+            except Exception:
+                pass
+        self._handler = None
+
+    def tail(self, n: int = 20) -> list[dict]:
+        return list(self._logs)[-n:]
+
+    async def evaluate(self, js: str) -> str:
+        result = await self._page.evaluate(js)
+        return str(result)
+
+    def __del__(self):
+        self.detach()
+
 
 # ── State constants ───────────────────────────────────────────────────
 
@@ -29,6 +94,25 @@ STATE_BLOCKED = "Blocked"
 STATE_COMPLETED = "Completed"
 STATE_FAILED = "Failed"
 STATE_CANCELLED = "Cancelled"
+
+# ── Tool / Skill registry definitions ─────────────────────────────────
+
+@dataclass
+class ToolDefinition:
+    name: str
+    description: str
+    handler: Any = None
+    requires_page: bool = True
+    schema: dict | None = None
+
+
+@dataclass
+class BrowseDecision:
+    """Structured routing decision from the browse-mode router."""
+    mode: Literal["answer", "search", "extract", "browse"]
+    confidence: float
+    reason: str
+
 
 # ── Experience note helpers ───────────────────────────────────────────
 
@@ -219,6 +303,16 @@ def build_decision_prompt(
     site_notes: str = "",
     extra_context: str = "",
 ) -> list[dict]:
+    # Build tool listing from registries
+    tool_lines = []
+    for t_name, t_def in TOOLS.items():
+        tool_lines.append(f'  {{"tool": "{t_name}", "params": {t_def.description.split("Params: ", 1)[1] if "Params: " in t_def.description else "..."}}}')
+    skill_lines = []
+    for s_name, s_def in SKILLS.items():
+        desc = s_def.description
+        args_part = desc.split("Args: ", 1)[1] if "Args: " in desc else "{}"
+        skill_lines.append(f'  {{"tool": "skill", "params": {{"name": "{s_name}", "args": {args_part}}}}}')
+
     system = (
         "You are a web navigation agent controlling a real browser via Playwright.\n"
         "Complete the objective by issuing one action at a time.\n\n"
@@ -226,21 +320,9 @@ def build_decision_prompt(
         "- Respond with ONLY a JSON object. No explanation, no markdown, no extra text.\n"
         "- Every response must be exactly one JSON object.\n\n"
         "Available browser actions:\n"
-        '  {"tool": "navigate", "params": {"url": "https://..."}}\n'
-        '  {"tool": "click", "params": {"ref": "e3"}}\n'
-        '  {"tool": "type", "params": {"ref": "e5", "text": "search query"}}\n'
-        '  {"tool": "type_and_submit", "params": {"ref": "e5", "text": "query"}}\n'
-        '  {"tool": "scroll", "params": {"direction": "down", "amount": 500}}\n'
-        '  {"tool": "extract", "params": {}}\n'
-        '  {"tool": "done", "params": {"result": "final answer here", "confidence": "high|medium|low"}}\n\n'
+        + "\n".join(tool_lines) + "\n\n"
         "Available skills (pre-built reliable workflows \u2014 prefer over raw actions for these tasks):\n"
-        '  {"tool": "skill", "params": {"name": "search_google", "args": {"query": "..."}}}\n'
-        '  {"tool": "skill", "params": {"name": "open_url", "args": {"url": "..."}}}\n'
-        '  {"tool": "skill", "params": {"name": "extract_main_content", "args": {}}}\n'
-        '  {"tool": "skill", "params": {"name": "find_text_on_page", "args": {"query": "..."}}}\n'
-        '  {"tool": "skill", "params": {"name": "click_search_result", "args": {"index": 0}}}\n'
-        '  {"tool": "skill", "params": {"name": "extract_product_info", "args": {}}}\n'
-        '  {"tool": "skill", "params": {"name": "scroll_and_find", "args": {"text": "..."}}}\n\n'
+        + "\n".join(skill_lines) + "\n\n"
         "Rules:\n"
         "- Use type_and_submit for search boxes.\n"
         "- Use skill search_google instead of manually navigating Google and typing.\n"
@@ -249,7 +331,6 @@ def build_decision_prompt(
         "- If blocked (CAPTCHA, login wall, error page), use done immediately.\n"
         "- If the same page state repeats twice, use done.\n"
         "- Use step_complete only when instructed by a plan step above.\n"
-        '  {"tool": "step_complete", "params": {}}\n'
     )
     if site_notes:
         system += f"\nKnown about the target site: {site_notes}\n"
@@ -462,113 +543,108 @@ async def take_error_screenshot(page, screenshots_dir, label="error") -> str | N
         logger.warning("Failed to take agent screenshot: %s", e)
         return None
 
-# ── Auto-browse decision (R4) ─────────────────────────────────────────
+# ── Browse decision ───────────────────────────────────────────────────
 
-async def auto_browse_decision(
+async def _browse_decision(
+    user_message: str,
+    browser_mgr: Any,
+    model_name: str | None = None,
+) -> BrowseDecision:
+    """Structured router: returns BrowseDecision with mode/confidence/reason.
+
+    Uses OpenCodeClient for the create-session / dispatch / poll flow.
+    Falls back to BrowseDecision(mode="answer", confidence=0.0, ...) on error.
+    """
+    if not user_message or not user_message.strip():
+        return BrowseDecision(mode="answer", confidence=0.0, reason="empty message")
+    try:
+        cfg = browser_mgr.config
+        if not getattr(cfg, "agent_browse_mode_enabled", True):
+            return BrowseDecision(mode="answer", confidence=0.0, reason="browse-mode disabled")
+    except Exception:
+        return BrowseDecision(mode="answer", confidence=0.0, reason="config error")
+
+    decision_prompt = (
+        "You are a routing engine. A user sent a message to an AI assistant.\n"
+        "Your ONLY job is to decide how to handle this message.\n\n"
+        "Reply with ONLY a JSON object — no explanation, no markdown.\n\n"
+        'Possible modes:\n'
+        '- "search": needs current information a search engine can find (news, prices, recent events)\n'
+        '- "extract": user provided a URL and just wants its content extracted\n'
+        '- "browse": needs interactive browser (login, forms, multi-page navigation)\n'
+        '- "answer": assistant can answer from its training data without live web access\n\n'
+        'Response format:\n'
+        '{"mode": "search|extract|browse|answer", "confidence": 0.0-1.0, "reason": "short explanation"}\n\n'
+        f"User message: {user_message}"
+    )
+
+    try:
+        from .opencode_client import OpenCodeClient
+        client = OpenCodeClient.from_config(cfg, model_name)
+        messages = await client.complete(
+            decision_prompt,
+            timeout=30,
+            poll_count=15,
+            poll_interval=1.0,
+        )
+    except Exception as e:
+        logger.warning("Browse decision LLM call failed: %s", e)
+        return BrowseDecision(mode="answer", confidence=0.0, reason=f"LLM error: {e}")
+
+    try:
+        for msg in messages:
+            info = msg.get("info", {})
+            if info.get("role") != "assistant":
+                continue
+            for part in msg.get("parts", []):
+                if part.get("type") != "text":
+                    continue
+                text = part.get("text", "").strip()
+                # Try JSON parse
+                import re as _re
+                json_match = _re.search(r"\{.*\}", text, _re.DOTALL)
+                if json_match:
+                    parsed = json.loads(json_match.group())
+                    mode = parsed.get("mode", "answer")
+                    if mode not in ("answer", "search", "extract", "browse"):
+                        mode = "answer"
+                    return BrowseDecision(
+                        mode=mode,
+                        confidence=float(parsed.get("confidence", 0.5)),
+                        reason=str(parsed.get("reason", "")),
+                    )
+                # Fallback: keyword match
+                lower = text.lower()
+                if "browse" in lower:
+                    return BrowseDecision(mode="browse", confidence=0.7, reason="keyword match")
+                if "search" in lower:
+                    return BrowseDecision(mode="search", confidence=0.7, reason="keyword match")
+                if "extract" in lower:
+                    return BrowseDecision(mode="extract", confidence=0.7, reason="keyword match")
+    except Exception as e:
+        logger.warning("Browse decision parse failed: %s", e)
+
+    return BrowseDecision(mode="answer", confidence=0.0, reason="no parseable response")
+
+
+async def browse_mode_decision(
     user_message: str,
     browser_mgr: Any,
     model_name: str | None = None,
 ) -> bool:
-    """Ask OpenCode whether this user message needs web browsing.
-    Uses the same subprocess+polll pattern as call_llm() Path C.
-    Returns True if browsing is needed, False otherwise.
-    NEVER raises — returns False (no browse) on any failure."""
-    if not user_message or not user_message.strip():
-        return False
+    """Compatibility wrapper: returns True if browsing is appropriate.
+
+    Uses _browse_decision() internally, then applies routing policy:
+      browse/search/extract with confidence >= 0.6 -> True
+      answer or low confidence -> False
+    NEVER raises — returns False on any failure.
+    """
     try:
-        cfg = browser_mgr.config
-        if not getattr(cfg, "agent_auto_browse_enabled", True):
+        decision = await _browse_decision(user_message, browser_mgr, model_name)
+        if decision.mode == "answer":
             return False
-
-        decision_prompt = (
-            "You are a decision engine. A user sent a message to an AI assistant. "
-            "Your ONLY job is to decide: does answering this require browsing the "
-            "live web, or can the assistant answer from its existing knowledge?\n\n"
-            "Reply with EXACTLY ONE WORD:\n"
-            "- 'browse' if the user asks about current/real-time information, "
-            "prices, news, weather, stock data, website content, or anything "
-            "that requires visiting a web page.\n"
-            "- 'answer' if the user is asking a general knowledge question, "
-            "talking about code, asking for help, or anything the assistant "
-            "can answer from its training data.\n\n"
-            f"User message: {user_message}\n\nDecision:"
-        )
-
-        opencode_url = getattr(cfg, "agent_opencode_url", "http://localhost:4099")
-        active_model = model_name or getattr(cfg, "agent_auto_browse_model", "") or \
-                       getattr(cfg, "agent_opencode_model", "") or "opencode/big-pickle"
-        server_pass = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
-        opencode_exe = os.environ.get(
-            "OPENCODE_EXE",
-            r"C:\Users\admin\AppData\Roaming\npm\node_modules\opencode-ai\node_modules\opencode-windows-x64\bin\opencode.exe",
-        )
-
-        # Create session via REST
-        session_payload = json.dumps({"model": active_model}).encode("utf-8")
-        session_req = urllib.request.Request(
-            f"{opencode_url}/session",
-            data=session_payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
-        if server_pass:
-            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
-            session_req.add_header("Authorization", f"Basic {auth_bytes}")
-        with urllib.request.urlopen(session_req, timeout=5) as resp:
-            session_data = json.loads(resp.read())
-        session_id = session_data.get("id")
-        if not session_id:
-            return False
-
-        # Dispatch via opencode.exe run subprocess
-        proc_args = [
-            opencode_exe, "run", decision_prompt,
-            "--model", active_model,
-            "--session", session_id,
-            "--attach", opencode_url,
-        ]
-        if server_pass:
-            proc_args += ["--password", server_pass]
-        env = os.environ.copy()
-        if server_pass:
-            env.pop("OPENCODE_SERVER_PASSWORD", None)
-        proc = await asyncio.create_subprocess_exec(
-            *proc_args, env=env,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
-        try:
-            _, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
-        except asyncio.TimeoutError:
-            try: proc.kill()
-            except Exception: pass
-            return False
-        if proc.returncode != 0:
-            return False
-
-        # Poll for response
-        get_req = urllib.request.Request(
-            f"{opencode_url}/session/{session_id}/message",
-            method="GET",
-        )
-        if server_pass:
-            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
-            get_req.add_header("Authorization", f"Basic {auth_bytes}")
-
-        for _ in range(15):
-            await asyncio.sleep(1)
-            with urllib.request.urlopen(get_req, timeout=5) as resp:
-                msgs = json.loads(resp.read())
-            for msg in msgs:
-                info = msg.get("info", {})
-                if info.get("role") != "assistant":
-                    continue
-                for part in msg.get("parts", []):
-                    if part.get("type") == "text":
-                        text = part.get("text", "").strip().lower()
-                        if "browse" in text:
-                            return True
-                        if "answer" in text:
-                            return False
+        if decision.confidence >= 0.6:
+            return True
         return False
     except Exception:
         return False
@@ -634,7 +710,8 @@ async def call_llm(
         if server_pass:
             auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
             session_req.add_header("Authorization", f"Basic {auth_bytes}")
-        with urllib.request.urlopen(session_req, timeout=5) as resp:
+        resp = await _async_urlopen(session_req, timeout=5)
+        with resp:
             session_data = json.loads(resp.read())
         session_id = session_data.get("id")
         if not session_id:
@@ -719,7 +796,8 @@ async def call_llm(
             if cancel_token and cancel_token.is_set():
                 return {"tool": "done", "params": {
                     "result": "Cancelled by operator.", "confidence": "low"}}
-            with urllib.request.urlopen(get_req, timeout=5) as resp:
+            resp = await _async_urlopen(get_req, timeout=5)
+            with resp:
                 msgs = json.loads(resp.read())
             last_text = ""
             finished = False
@@ -758,7 +836,8 @@ async def call_llm(
                 },
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            resp = await _async_urlopen(req, timeout=30)
+            with resp:
                 data = json.loads(resp.read().decode("utf-8"))
             raw = data["choices"][0]["message"]["content"]
         except Exception as path_a_err:
@@ -781,9 +860,129 @@ async def call_llm(
     # ── Parse response ────────────────────────────────────────────────
     return _parse_llm_response(raw or "")
 
-# ── execute_action ────────────────────────────────────────────────────
+# ── Tool handler functions ────────────────────────────────────────────
+
+async def _tool_navigate(page: Any, params: dict) -> str:
+    url = params.get("url", "")
+    if not url:
+        return "ERROR: navigate missing url param"
+    await page.goto(url, wait_until="domcontentloaded", timeout=30000)
+    await asyncio.sleep(1.5)
+    return f"navigated to {url}"
+
+async def _tool_click(page: Any, params: dict) -> str:
+    ref = params.get("ref", "")
+    if not ref:
+        return "ERROR: click missing ref param"
+    locator = page.locator(f'[data-agent-ref="{ref}"]')
+    count = await locator.count()
+    if count == 0:
+        return f"ERROR: ref {ref} not found \u2014 page may have changed, re-snapshot needed"
+    await locator.first.scroll_into_view_if_needed()
+    await locator.first.click()
+    await asyncio.sleep(0.8)
+    return f"clicked {ref}"
+
+async def _tool_type(page: Any, params: dict) -> str:
+    ref = params.get("ref", "")
+    text = params.get("text", "")
+    if not ref:
+        return "ERROR: type missing ref param"
+    locator = page.locator(f'[data-agent-ref="{ref}"]')
+    count = await locator.count()
+    if count == 0:
+        return f"ERROR: ref {ref} not found"
+    await locator.first.click()
+    await locator.first.fill("")
+    await page.keyboard.insert_text(text)
+    await asyncio.sleep(0.5)
+    return f"typed into {ref}"
+
+async def _tool_type_and_submit(page: Any, params: dict) -> str:
+    ref = params.get("ref", "")
+    text = params.get("text", "")
+    if not ref:
+        return "ERROR: type missing ref param"
+    locator = page.locator(f'[data-agent-ref="{ref}"]')
+    count = await locator.count()
+    if count == 0:
+        return f"ERROR: ref {ref} not found"
+    await locator.first.click()
+    await locator.first.fill("")
+    await page.keyboard.insert_text(text)
+    await asyncio.sleep(0.5)
+    await page.keyboard.press("Enter")
+    await asyncio.sleep(1.5)
+    return f"typed and submitted in {ref}"
+
+async def _tool_scroll(page: Any, params: dict) -> str:
+    direction = params.get("direction", "down")
+    amount = int(params.get("amount", 500))
+    px = -abs(amount) if direction == "up" else abs(amount)
+    await page.evaluate(f"window.scrollBy(0, {px})")
+    await asyncio.sleep(0.5)
+    return f"scrolled {direction} {amount}px"
+
+async def _tool_noop(page: Any, params: dict) -> str:
+    return ""
+
+async def _tool_press(page: Any, params: dict) -> str:
+    key = params.get("key", "Enter")
+    await page.keyboard.press(key)
+    return f"Pressed {key}"
+
+
+TOOLS: dict[str, ToolDefinition] = {
+    "navigate": ToolDefinition(
+        name="navigate",
+        description='Navigate to a URL. Params: {"url": "https://..."}.',
+        handler=_tool_navigate,
+    ),
+    "click": ToolDefinition(
+        name="click",
+        description='Click an element by ref. Params: {"ref": "e3"}.',
+        handler=_tool_click,
+    ),
+    "type": ToolDefinition(
+        name="type",
+        description='Type text into an element. Params: {"ref": "e5", "text": "query"}.',
+        handler=_tool_type,
+    ),
+    "type_and_submit": ToolDefinition(
+        name="type_and_submit",
+        description='Type and press Enter. Params: {"ref": "e5", "text": "query"}.',
+        handler=_tool_type_and_submit,
+    ),
+    "scroll": ToolDefinition(
+        name="scroll",
+        description='Scroll the page. Params: {"direction": "down", "amount": 500}.',
+        handler=_tool_scroll,
+    ),
+    "press": ToolDefinition(
+        name="press",
+        description='Press a keyboard key. Params: {"key": "Enter"}.',
+        handler=_tool_press,
+    ),
+    "extract": ToolDefinition(
+        name="extract",
+        description="Extract page content as text. Params: {}.",
+        handler=_tool_noop,
+    ),
+    "done": ToolDefinition(
+        name="done",
+        description='Finish task with result. Params: {"result": "...", "confidence": "high|medium|low"}.',
+        handler=_tool_noop,
+    ),
+    "step_complete": ToolDefinition(
+        name="step_complete",
+        description="Advance to the next plan step. Params: {}.",
+        handler=_tool_noop,
+    ),
+}
+
 
 async def execute_action(page: Any, action: dict, cancel_token: asyncio.Event | None = None) -> str:
+    """Compatibility wrapper — dispatches via TOOLS registry."""
     try:
         if cancel_token and cancel_token.is_set():
             return "CANCELLED"
@@ -791,58 +990,11 @@ async def execute_action(page: Any, action: dict, cancel_token: asyncio.Event | 
         tool = action.get("tool", "")
         params = action.get("params", {})
 
-        if tool == "navigate":
-            url = params.get("url", "")
-            if not url:
-                return "ERROR: navigate missing url param"
-            await page.goto(url, wait_until="domcontentloaded", timeout=30000)
-            await asyncio.sleep(1.5)
-            return f"navigated to {url}"
+        entry = TOOLS.get(tool)
+        if entry is None or entry.handler is None:
+            return f"ERROR: unknown tool '{tool}'"
 
-        if tool == "click":
-            ref = params.get("ref", "")
-            if not ref:
-                return "ERROR: click missing ref param"
-            locator = page.locator(f'[data-agent-ref="{ref}"]')
-            count = await locator.count()
-            if count == 0:
-                return f"ERROR: ref {ref} not found \u2014 page may have changed, re-snapshot needed"
-            await locator.first.scroll_into_view_if_needed()
-            await locator.first.click()
-            await asyncio.sleep(0.8)
-            return f"clicked {ref}"
-
-        if tool in ("type", "type_and_submit"):
-            ref = params.get("ref", "")
-            text = params.get("text", "")
-            if not ref:
-                return "ERROR: type missing ref param"
-            locator = page.locator(f'[data-agent-ref="{ref}"]')
-            count = await locator.count()
-            if count == 0:
-                return f"ERROR: ref {ref} not found"
-            await locator.first.click()
-            await locator.first.fill("")
-            await page.keyboard.insert_text(text)
-            await asyncio.sleep(0.5)
-            if tool == "type_and_submit":
-                await page.keyboard.press("Enter")
-                await asyncio.sleep(1.5)
-                return f"typed and submitted in {ref}"
-            return f"typed into {ref}"
-
-        if tool == "scroll":
-            direction = params.get("direction", "down")
-            amount = int(params.get("amount", 500))
-            px = -abs(amount) if direction == "up" else abs(amount)
-            await page.evaluate(f"window.scrollBy(0, {px})")
-            await asyncio.sleep(0.5)
-            return f"scrolled {direction} {amount}px"
-
-        if tool in ("done", "extract"):
-            return ""
-
-        return f"ERROR: unknown tool '{tool}'"
+        return await entry.handler(page, params)
 
     except Exception as e:
         return f"ERROR: {e}"
@@ -979,23 +1131,52 @@ async def skill_scroll_and_find(page: Any, text: str, max_scrolls: int = 5) -> s
 
 # ── dispatch_skill ────────────────────────────────────────────────────
 
+SKILLS: dict[str, ToolDefinition] = {
+    "search_google": ToolDefinition(
+        name="search_google",
+        description='Search Google. Args: {"query": "..."}.',
+        handler=lambda p, a: skill_search_google(p, a.get("query", "")),
+    ),
+    "open_url": ToolDefinition(
+        name="open_url",
+        description='Open a URL. Args: {"url": "https://..."}.',
+        handler=lambda p, a: skill_open_url(p, a.get("url", "")),
+    ),
+    "extract_main_content": ToolDefinition(
+        name="extract_main_content",
+        description="Extract main article text from current page. Args: {}.",
+        handler=lambda p, a: skill_extract_main_content(p),
+    ),
+    "find_text_on_page": ToolDefinition(
+        name="find_text_on_page",
+        description='Find text on current page. Args: {"query": "..."}.',
+        handler=lambda p, a: skill_find_text_on_page(p, a.get("query", "")),
+    ),
+    "click_search_result": ToolDefinition(
+        name="click_search_result",
+        description='Click a search result by index. Args: {"index": 0}.',
+        handler=lambda p, a: skill_click_search_result(p, int(a.get("index", 0))),
+    ),
+    "extract_product_info": ToolDefinition(
+        name="extract_product_info",
+        description="Extract product info from current page. Args: {}.",
+        handler=lambda p, a: skill_extract_product_info(p),
+    ),
+    "scroll_and_find": ToolDefinition(
+        name="scroll_and_find",
+        description='Scroll and find text. Args: {"text": "...", "max_scrolls": 5}.',
+        handler=lambda p, a: skill_scroll_and_find(p, a.get("text", ""), int(a.get("max_scrolls", 5))),
+    ),
+}
+
 async def dispatch_skill(page: Any, name: str, args: dict, cancel_token: asyncio.Event | None = None) -> str:
     if cancel_token and cancel_token.is_set():
         return "CANCELLED"
-    skill_map = {
-        "search_google":        lambda: skill_search_google(page, args.get("query", "")),
-        "open_url":             lambda: skill_open_url(page, args.get("url", "")),
-        "extract_main_content": lambda: skill_extract_main_content(page),
-        "find_text_on_page":    lambda: skill_find_text_on_page(page, args.get("query", "")),
-        "click_search_result":  lambda: skill_click_search_result(page, int(args.get("index", 0))),
-        "extract_product_info": lambda: skill_extract_product_info(page),
-        "scroll_and_find":      lambda: skill_scroll_and_find(page, args.get("text", ""), int(args.get("max_scrolls", 5))),
-    }
-    fn = skill_map.get(name)
-    if fn is None:
+    entry = SKILLS.get(name)
+    if entry is None or entry.handler is None:
         return f"ERROR: unknown skill '{name}'"
     try:
-        return await fn()
+        return await entry.handler(page, args)
     except Exception as e:
         return f"ERROR in skill '{name}': {e}"
 
@@ -1193,6 +1374,9 @@ async def web_do(
 
     page = await browser_mgr.get_agent_page(objective)
 
+    # Attach console capture
+    console_capture = ConsoleCapture(page)
+
     # Load persistent memory notebook
     notebook_path = browser_mgr.config.agent_notebook_path
     notebook = load_notebook(notebook_path)
@@ -1208,6 +1392,20 @@ async def web_do(
         logger.info("Notebook domain match found, prepending context")
 
     trace_entries = []
+    agent_ctx = AgentContext(
+        page=page,
+        objective=objective,
+        history=history,
+        notebook=notebook,
+        config=browser_mgr.config,
+        screenshots_dir=str(browser_mgr.config.screenshots_dir),
+        console_capture=console_capture,
+        cancel_token=cancel_token,
+        trace_entries=trace_entries,
+        what_succeeded=what_succeeded,
+        last_extract=last_extract,
+        seen_states=seen_states,
+    )
     current_url = page.url
     outcome = "failed"
 
@@ -1312,8 +1510,7 @@ async def web_do(
             save_experience(experience_path, domain, outcome, None)
             return f"Task cancelled by operator at step {step}.\nLast URL: {current_url}"
 
-        valid_tools = {"navigate", "click", "type", "type_and_submit", "scroll",
-                       "extract", "done", "skill", "step_complete"}
+        valid_tools = set(TOOLS.keys()) | {"skill"}
         if tool not in valid_tools:
             history.append(f"invalid tool '{tool}' \u2014 skipped")
             trace_entries.append(f"Step {step}: INVALID TOOL '{tool}'")
@@ -1333,6 +1530,12 @@ async def web_do(
             continue
 
         if tool == "done":
+            if browser_mgr.config.agent_save_cookies:
+                try:
+                    await browser_mgr.save_agent_cookies()
+                    await browser_mgr.save_all_provider_cookies()
+                except Exception:
+                    pass
             result = params.get("result", "")
             confidence = params.get("confidence", "medium")
             confidence_emoji = {"high": "\U0001f7e2", "medium": "\U0001f7e1", "low": "\U0001f534"}.get(confidence, "\U0001f7e1")
@@ -1448,6 +1651,19 @@ async def web_do(
 
         await asyncio.sleep(0.2)
 
+        if step % 3 == 0 and browser_mgr.config.agent_save_cookies:
+            try:
+                await browser_mgr.save_agent_cookies()
+                await browser_mgr.save_all_provider_cookies()
+            except Exception:
+                pass
+
+    if browser_mgr.config.agent_save_cookies:
+        try:
+            await browser_mgr.save_agent_cookies()
+            await browser_mgr.save_all_provider_cookies()
+        except Exception:
+            pass
     failure_msg = f"Reached maximum {max_steps} steps without completing objective"
     screenshot_path = None
     if browser_mgr.config.agent_screenshots_enabled:

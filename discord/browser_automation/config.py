@@ -107,13 +107,29 @@ class BrowserConfig:
     agent_screenshots_enabled: bool = True
     """Take screenshot on agent error/block and include path in report. AGENT_SCREENSHOTS"""
 
-    agent_auto_browse_enabled: bool = True
+    agent_browse_mode_enabled: bool = True
     """When True, the bot auto-decides whether to answer or browse for each user
-    message, without requiring /web-do. AGENT_AUTO_BROWSE"""
+    message, without requiring /web-do. AGENT_BROWSE_MODE"""
 
-    agent_auto_browse_model: str = ""
+    agent_browse_mode_model: str = ""
     """Model for the browse-vs-answer decision call. Empty = same as model_name.
-    AGENT_AUTO_BROWSE_MODEL"""
+    AGENT_BROWSE_MODE_MODEL"""
+
+    # ── Search / Extract tier fields ────────────────────────────────
+    agent_search_provider: str = "duckduckgo"
+    """Search backend: duckduckgo | serpapi | google_cse. AGENT_SEARCH_PROVIDER"""
+
+    agent_search_api_key: str = ""
+    """API key for SerpAPI or Google CSE. AGENT_SEARCH_API_KEY"""
+
+    agent_search_cse_id: str = ""
+    """Google Custom Search engine ID. AGENT_SEARCH_CSE_ID"""
+
+    agent_search_max_results: int = 5
+    """Max search results per query. AGENT_SEARCH_MAX_RESULTS"""
+
+    agent_extract_max_chars: int = 5000
+    """Max characters for extract tier output. AGENT_EXTRACT_MAX_CHARS"""
 
     # ------------------------------------------------------------------
     # Construction helpers
@@ -189,11 +205,16 @@ class BrowserConfig:
             agent_llm_model=os.environ.get("AGENT_LLM_MODEL", ""),
             agent_opencode_url=os.environ.get("AGENT_OPENCODE_URL", cls.agent_opencode_url),
             agent_opencode_model=os.environ.get("AGENT_OPENCODE_MODEL", cls.agent_opencode_model),
-            agent_notebook_path=_path("AGENT_NOTEBOOK_PATH", cls.agent_notebook_path),
+            agent_notebook_path=_path("AGENT_NOTEBOOK_PATH", _SCRIPT_DIR / "sessions" / "agent_notebook.json"),
             agent_save_cookies=_bool("AGENT_SAVE_COOKIES", cls.agent_save_cookies),
             agent_screenshots_enabled=_bool("AGENT_SCREENSHOTS", cls.agent_screenshots_enabled),
-            agent_auto_browse_enabled=_bool("AGENT_AUTO_BROWSE", cls.agent_auto_browse_enabled),
-            agent_auto_browse_model=os.environ.get("AGENT_AUTO_BROWSE_MODEL", cls.agent_auto_browse_model),
+            agent_browse_mode_enabled=_bool("AGENT_BROWSE_MODE", cls.agent_browse_mode_enabled),
+            agent_browse_mode_model=os.environ.get("AGENT_BROWSE_MODE_MODEL", cls.agent_browse_mode_model),
+            agent_search_provider=os.environ.get("AGENT_SEARCH_PROVIDER", cls.agent_search_provider),
+            agent_search_api_key=os.environ.get("AGENT_SEARCH_API_KEY", cls.agent_search_api_key),
+            agent_search_cse_id=os.environ.get("AGENT_SEARCH_CSE_ID", cls.agent_search_cse_id),
+            agent_search_max_results=_int("AGENT_SEARCH_MAX_RESULTS", cls.agent_search_max_results),
+            agent_extract_max_chars=_int("AGENT_EXTRACT_MAX_CHARS", cls.agent_extract_max_chars),
         )
 
         logger.debug("Loaded BrowserConfig from environment: %s", config)

@@ -356,6 +356,30 @@ class BrowserManager:
 
         return self.pages[provider]
 
+    async def save_agent_cookies(self) -> None:
+        """Save the current agent context cookies to disk for persistence across restarts."""
+        context = self._agent_context
+        if context is None:
+            return
+        try:
+            state_path = self.config.sessions_dir / "agent_session.json"
+            self.config.ensure_dirs()
+            await context.storage_state(path=str(state_path))
+            logger.info("Agent context cookies saved to %s", state_path)
+        except Exception as e:
+            logger.warning("Failed to save agent cookies: %s", e)
+
+    async def save_all_provider_cookies(self) -> None:
+        """Save cookies for all provider contexts to disk."""
+        for provider, context in self.contexts.items():
+            try:
+                state_path = self.config.sessions_dir / f"{provider}.json"
+                self.config.ensure_dirs()
+                await context.storage_state(path=str(state_path))
+                logger.debug("[%s] Provider cookies saved", provider)
+            except Exception as e:
+                logger.warning("[%s] Failed to save provider cookies: %s", provider, e)
+
     async def get_agent_page(self, objective: str = "") -> Page:
         """Get or create an agent page, reusing an existing provider context
         when the objective references a known provider domain.

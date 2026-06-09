@@ -24,7 +24,8 @@ sys.path.append(str(_SCRIPT_DIR.parent.parent))
 import state_manager
 from browser_automation.browser_manager import BrowserManager
 from browser_automation.config import BrowserConfig
-from browser_automation.agent_controller import load_experience, load_checkpoint, web_do, auto_browse_decision
+from browser_automation.agent_controller import load_experience, load_checkpoint, web_do, browse_mode_decision
+from browser_automation.task_executor import TaskExecutor
 
 
 load_dotenv(override=True)
@@ -658,7 +659,7 @@ async def slash_status(interaction: discord.Interaction):
         if SERVER_PASS:
             auth = base64.b64encode(f"opencode:{SERVER_PASS}".encode()).decode()
             req.add_header("Authorization", f"Basic {auth}")
-        urllib.request.urlopen(req, timeout=5)
+        await asyncio.to_thread(urllib.request.urlopen, req, timeout=5)
         server_ok = "online"
     except Exception:
         server_ok = "unreachable"
@@ -1665,6 +1666,22 @@ async def slash_stop(interaction: discord.Interaction):
     sys.exit(0)
 
 
+@tree.command(name="browse-mode", description="Toggle auto-browse on every user message")
+@discord.app_commands.describe(enabled="'on' to auto-browse, 'off' to disable")
+@discord.app_commands.choices(enabled=[
+    discord.app_commands.Choice(name="on", value="on"),
+    discord.app_commands.Choice(name="off", value="off"),
+])
+async def slash_browse_mode(interaction: discord.Interaction, enabled: str):
+    if browser_mgr:
+        browser_mgr.config.agent_browse_mode_enabled = (enabled == "on")
+        status = "enabled" if browser_mgr.config.agent_browse_mode_enabled else "disabled"
+        await interaction.response.send_message(f"\U0001f50d Browse-mode **{status}**.")
+        log(f"Browse-mode set to {status} by {interaction.user}")
+    else:
+        await interaction.response.send_message("\u274c Browser manager not running.", ephemeral=True)
+
+
 @tree.command(name="reset-turn", description="Force reset the state machine's active turn to 'user'")
 async def slash_reset_turn(interaction: discord.Interaction):
     state_manager.set_state("user", str(interaction.user))
@@ -2273,7 +2290,7 @@ async def on_message(message):
                     if SERVER_PASS:
                         auth = base64.b64encode(f"opencode:{SERVER_PASS}".encode()).decode()
                         req.add_header("Authorization", f"Basic {auth}")
-                    urllib.request.urlopen(req, timeout=5)
+                    await asyncio.to_thread(urllib.request.urlopen, req, timeout=5)
                     server_ok = "online"
                 except Exception:
                     server_ok = "unreachable"
@@ -2479,22 +2496,30 @@ async def on_message(message):
     if not prompt:
         return
 
-    # ── R4: Auto-browse decision ──────────────────────────────────────
-    if browser_mgr and getattr(browser_mgr.config, "agent_auto_browse_enabled", True):
+    # ── Browse-mode decision (via TaskExecutor) ──────────────────────
+    if browser_mgr and getattr(browser_mgr.config, "agent_browse_mode_enabled", True):
         if not message.content.startswith("/"):
             try:
-                should_browse = await auto_browse_decision(
-                    prompt, browser_mgr, model_name=MODEL_NAME
-                )
-                if should_browse:
-                    log(f"Auto-browse triggered for: {prompt[:60]}")
+                executor = TaskExecutor(browser_mgr, model_name=MODEL_NAME)
+                mode, result = await executor.execute(prompt)
+                if mode == "search":
+                    if result:
+                        log(f"Search triggered for: {prompt[:60]}")
+                        await message.channel.send(
+                            f"\U0001f50d **Search results:**\n\n{result}"
+                        )
+                        return
+                elif mode == "extract":
+                    if result:
+                        log(f"Extract triggered for: {prompt[:60]}")
+                        await message.channel.send(
+                            f"\U0001f4c4 **Extracted content:**\n\n{result}"
+                        )
+                        return
+                elif mode == "browse":
+                    log(f"Browse triggered for: {prompt[:60]}")
                     thinking = await message.channel.send(
                         "\U0001f50d **Researching...** Let me look that up for you."
-                    )
-                    result = await web_do(
-                        prompt,
-                        browser_mgr,
-                        model_name=MODEL_NAME,
                     )
                     await thinking.edit(content=result)
                     if browser_mgr and browser_mgr._agent_context is not None:
@@ -2505,8 +2530,9 @@ async def on_message(message):
                         except Exception:
                             pass
                     return
+                # mode == "answer" -> fall through to normal chat
             except Exception as auto_err:
-                log(f"Auto-browse failed, falling back to normal response: {auto_err}")
+                log(f"Browse-mode failed, falling back to normal response: {auto_err}")
 
     # Check if this is an Antigravity relay command
     if await check_and_handle_relay(prompt, message.channel.send, message.author.id):
@@ -2764,9 +2790,12 @@ if __name__ == "__main__":
         safe = msg.encode("utf-8", errors="replace").decode("utf-8", errors="replace")
         try:
             print(safe, flush=True)
-        except UnicodeEncodeError:
-            sys.stdout.buffer.write((safe + "\n").encode(sys.stdout.encoding, errors="replace"))
-            sys.stdout.buffer.flush()
+        except (UnicodeEncodeError, OSError):
+            try:
+                sys.stdout.buffer.write((safe + "\n").encode(sys.stdout.encoding, errors="replace"))
+                sys.stdout.buffer.flush()
+            except OSError:
+                pass
 
     import logging
     class LogForwardHandler(logging.Handler):
