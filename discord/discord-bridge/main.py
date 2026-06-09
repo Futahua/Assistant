@@ -10,6 +10,11 @@ import discord
 from dotenv import load_dotenv
 from pathlib import Path
 
+# Force UTF-8 everywhere to prevent unicode chokes on Windows code page 437
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+if hasattr(sys.stderr, "reconfigure"):
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 # Add parents to path so we can import sibling directories (like browser_automation) and state_manager
 _SCRIPT_DIR = Path(__file__).resolve().parent
 sys.path.append(str(_SCRIPT_DIR))
@@ -59,6 +64,12 @@ RELAY_POLL_INTERVAL = 1.5  # seconds between polls (responsive but still gentle)
 RELAY_MAX_WAIT = 120       # total seconds before timeout
 RELAY_RETRY_BACKOFF = [0.5, 1, 2, 3, 5]  # seconds to wait between re-submit attempts
 
+# ── OpenCode Desktop relay settings ────────────────────────────────────
+OC_RELAY_IN = RELAY_DIR / "opencode_in.json"
+OC_RELAY_OUT = RELAY_DIR / "opencode_out.json"
+OC_RELAY_POLL_INTERVAL = 1.5
+OC_RELAY_MAX_WAIT = 300
+
 # Im Minkook#3981 Hermes gateway bot ID — respond when it talks so the bots converse
 IM_MINKOOK_ID = 1497085263288074350
 _last_response_time = 0  # cooldown to prevent tight loops
@@ -66,6 +77,7 @@ browser_mgr: BrowserManager | None = None
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 SESSION_FILE = os.path.join(SCRIPT_DIR, ".session_id")
 _REUSED_SESSION_COUNT = 0
+_cancel_event: asyncio.Event | None = None
 
 
 def load_persistent_session():
@@ -190,26 +202,28 @@ def build_system_context():
     # ---------- Skills summary (what Hermes can do) ----------
     if os.path.exists(skills_dir):
         skill_lines = []
-        for entry in sorted(os.listdir(skills_dir)):
-            skill_md = os.path.join(skills_dir, entry, "SKILL.md")
-            if os.path.isfile(skill_md):
-                with open(skill_md, "r", encoding="utf-8") as f:
-                    raw = f.read().strip()
-                if raw.startswith("---"):
-                    end = raw.find("---", 3)
-                    if end != -1:
-                        fm = raw[3:end]
-                        desc = ""
-                        cat = ""
-                        for line in fm.split("\n"):
-                            line = line.strip()
-                            if line.startswith("description:"):
-                                desc = line[len("description:"):].strip().strip('"').strip("'")
-                            elif line.startswith("category:"):
-                                cat = line[len("category:"):].strip().strip('"').strip("'")
-                        tag = f"[{cat}]" if cat else ""
-                        if desc:
-                            skill_lines.append(f"- {tag} {entry}: {desc}")
+        for root, dirs, files in os.walk(skills_dir):
+            if "SKILL.md" not in files:
+                continue
+            rel = os.path.relpath(root, skills_dir)
+            skill_md = os.path.join(root, "SKILL.md")
+            with open(skill_md, "r", encoding="utf-8") as f:
+                raw = f.read().strip()
+            if raw.startswith("---"):
+                end = raw.find("---", 3)
+                if end != -1:
+                    fm = raw[3:end]
+                    desc = ""
+                    cat = ""
+                    for line in fm.split("\n"):
+                        line = line.strip()
+                        if line.startswith("description:"):
+                            desc = line[len("description:"):].strip().strip('"').strip("'")
+                        elif line.startswith("category:"):
+                            cat = line[len("category:"):].strip().strip('"').strip("'")
+                    tag = f"[{cat}]" if cat else ""
+                    if desc:
+                        skill_lines.append(f"- {tag} {rel}: {desc}")
         if skill_lines:
             parts.append("## Available Skills (Hermes Agent)\n" + "\n".join(skill_lines))
 
@@ -343,6 +357,14 @@ async def _process_web_llm(sink, provider: str, prompt: str, file_paths: list[st
                     await sink(files=files)
                 except Exception as e:
                     log(f"Failed to send query files: {e}")
+                finally:
+                    for path in result.file_paths:
+                        try:
+                            if os.path.exists(path):
+                                os.remove(path)
+                                log(f"Cleaned up downloaded file: {path}")
+                        except Exception as delete_err:
+                            log(f"Failed to delete downloaded file {path}: {delete_err}")
         else:
             msg = f"❌ Browser automation query failed via {result.provider}: {result.error}"
             await sink(msg)
@@ -351,11 +373,17 @@ async def _process_web_llm(sink, provider: str, prompt: str, file_paths: list[st
         await sink(f"❌ Browser automation error: {e}")
 
 
-async def _process_prompt_with_fallback(sink, prompt: str, user_label: str, log_prefix: str, file_paths: list[str] | None = None):
+async def _process_prompt_with_fallback(sink, prompt: str, user_label: str, log_prefix: str, file_paths: list[str] | None = None, force_opencode: bool = False):
     use_web_llm = False
     target_provider = "auto"
     
-    if prompt.lower().startswith("web:"):
+    if file_paths and not force_opencode:
+        use_web_llm = True
+        
+    if prompt.lower().startswith("opencode:"):
+        use_web_llm = False
+        prompt = prompt[9:].strip()
+    elif prompt.lower().startswith("web:"):
         use_web_llm = True
         prompt = prompt[4:].strip()
     elif prompt.lower().startswith("browse:"):
@@ -380,20 +408,22 @@ async def _process_prompt_with_fallback(sink, prompt: str, user_label: str, log_
         try:
             # Check if OpenCode is reachable by attempting to use it.
             # We wrap _process_prompt and catch exceptions to trigger fallback.
-            await _process_prompt(sink, prompt, user_label, log_prefix)
+            await _process_prompt(sink, prompt, user_label, log_prefix, file_paths=file_paths)
         except Exception as e:
             log(f"[{log_prefix}] OpenCode failed: {e}. Falling back to browser...")
             await sink("⚠️ Local OpenCode server failed/offline. Falling back to browser automation...")
             await _process_web_llm(sink, "auto", prompt, file_paths=file_paths)
 
 
-
-async def _process_prompt(sink, prompt: str, user_label: str, log_prefix: str):
+async def _process_prompt(sink, prompt: str, user_label: str, log_prefix: str, file_paths: list[str] | None = None):
     """Core logic: create/reuse session, send prompt, poll for response, reply.
 
     *sink* is a callable that sends text: ``await sink(text)``.
     """
-    global _REUSED_SESSION_COUNT
+    global _REUSED_SESSION_COUNT, _cancel_event
+    if _cancel_event is None:
+        _cancel_event = asyncio.Event()
+    _cancel_event.clear()
     session_id = load_persistent_session()
     is_new_session = False
     if session_id:
@@ -411,6 +441,10 @@ async def _process_prompt(sink, prompt: str, user_label: str, log_prefix: str):
         save_persistent_session(session_id)
         is_new_session = True
         log(f"  -> new session {session_id}")
+
+    if file_paths:
+        file_info = "\n".join(f"- {f}" for f in file_paths)
+        prompt = f"{prompt}\n\n[System info: The user has attached one or more files. They have been downloaded and saved locally on the host machine. You can read, parse, process, or analyze these files by writing Python scripts that access their absolute file paths directly:\n{file_info}]"
 
     dispatch_prompt = inject_context(prompt) if is_new_session else prompt
     log(f"  -> dispatching ({len(dispatch_prompt)} chars)")
@@ -440,16 +474,46 @@ async def _process_prompt(sink, prompt: str, user_label: str, log_prefix: str):
         stderr=asyncio.subprocess.PIPE,
     )
 
+    async def _run_subprocess():
+        return await proc.communicate()
+
+    async def _wait_cancel():
+        if _cancel_event:
+            await _cancel_event.wait()
+        return None, None
+
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=120)
+        done, pending = await asyncio.wait(
+            [asyncio.create_task(_run_subprocess()), asyncio.create_task(_wait_cancel())],
+            timeout=300,
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if _cancel_event and _cancel_event.is_set():
+            log("  -> subprocess cancelled by user")
+            try:
+                proc.kill()
+            except Exception:
+                pass
+            log("  -> opencode.exe killed")
+            return
+        for task in done:
+            result = task.result()
+            if result is not None:
+                stdout, stderr = result
+                break
+        else:
+            raise asyncio.TimeoutError()
     except asyncio.TimeoutError:
-        log(f"  -> OpenCode prompt timed out (120s)")
+        log(f"  -> OpenCode prompt timed out (300s)")
         try:
             proc.kill()
         except Exception:
             pass
-        await sink("OpenCode prompt timed out (120s).")
+        await sink("OpenCode prompt timed out (300s).")
         return
+    finally:
+        for task in pending:
+            task.cancel()
 
     if proc.returncode != 0:
         err_out = stderr.decode("utf-8", errors="replace").strip()[:500]
@@ -469,6 +533,10 @@ async def _process_prompt(sink, prompt: str, user_label: str, log_prefix: str):
         text = ""
         for attempt in range(1, MAX_POLLS + 1):
             await asyncio.sleep(POLL_INTERVAL)
+            if _cancel_event and _cancel_event.is_set():
+                log("  -> cancelled by user")
+                await sink("⏹️ Generation cancelled.")
+                return
             msgs = await asyncio.to_thread(get_messages, session_id)
             text, finished = extract_assistant_text(msgs)
             if text and finished:
@@ -498,7 +566,8 @@ async def _process_prompt(sink, prompt: str, user_label: str, log_prefix: str):
 # ---------------------------------------------------------------------------
 
 @tree.command(name="opencode", description="Ask OpenCode to do something")
-async def slash_opencode(interaction: discord.Interaction, prompt: str):
+@discord.app_commands.describe(prompt="Ask OpenCode to do something", file="Optional file to analyze locally")
+async def slash_opencode(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
     # Turn gate: refuse if another bot holds the floor
     if not state_manager.check_turn("bridge"):
         await interaction.response.send_message(
@@ -513,22 +582,53 @@ async def slash_opencode(interaction: discord.Interaction, prompt: str):
         await check_and_handle_relay(prompt, interaction.followup.send, interaction.user.id)
         return
 
+    # Check if this is an OpenCode Desktop relay command
+    if prompt.lower().startswith("oc-desktop "):
+        await interaction.response.defer()
+        await check_and_handle_opencode_relay(prompt, interaction.followup.send, interaction.user.id)
+        return
+
     # Defer immediately — OpenCode takes time
     await interaction.response.defer()
     log(f"Slash from {interaction.user} (ID:{interaction.user.id}): \"{prompt[:100]}\"")
 
-    async def followup(text):
-        state_manager.transition_by_response(text, "bridge")
-        await interaction.followup.send(text)
+    local_files = []
+    if file:
+        try:
+            temp_dir = Path(browser_mgr.config.downloads_dir)
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            local_path = temp_dir / file.filename
+            await file.save(str(local_path))
+            local_files.append(str(local_path))
+            log(f"Downloaded attachment {file.filename} to {local_path}")
+        except Exception as e:
+            log(f"Failed to download attachment: {e}")
+            await interaction.followup.send(f"⚠️ Failed to download attachment: {e}")
+            return
+
+    async def followup(text=None, **kwargs):
+        if text:
+            state_manager.transition_by_response(text, "bridge")
+            await interaction.followup.send(content=text, **kwargs)
+        else:
+            await interaction.followup.send(**kwargs)
 
     try:
-        await _process_prompt_with_fallback(followup, prompt, str(interaction.user), "slash")
+        await _process_prompt_with_fallback(followup, prompt, str(interaction.user), "slash", file_paths=local_files, force_opencode=True)
     except Exception as e:
         log(f"Slash handler error: {e}")
         try:
             await interaction.followup.send(f"Error: {e}")
         except Exception:
             pass
+    finally:
+        for fpath in local_files:
+            try:
+                if os.path.exists(fpath):
+                    os.remove(fpath)
+                    log(f"Cleaned up temporary file: {fpath}")
+            except Exception as e:
+                log(f"Failed to delete temporary file {fpath}: {e}")
 
 
 # ---------------------------------------------------------------------------
@@ -773,6 +873,64 @@ async def antigravity_model_cmd(interaction: discord.Interaction):
     )
 
 
+@tree.command(name="antigravity-status", description="Retrieve Antigravity status and health indicators")
+async def antigravity_status_cmd(interaction: discord.Interaction):
+    if not state_manager.check_turn("bridge"):
+        await interaction.response.send_message("⏳ Another bot is processing. Try again shortly.", ephemeral=True)
+        return
+    await interaction.response.defer()
+    log(f"Antigravity status request via /antigravity-status")
+    await check_and_handle_relay("antigravity status", interaction.followup.send, interaction.user.id, action="status")
+
+
+@tree.command(name="antigravity-history", description="Extract active Antigravity conversation history")
+async def antigravity_history_cmd(interaction: discord.Interaction):
+    if not state_manager.check_turn("bridge"):
+        await interaction.response.send_message("⏳ Another bot is processing. Try again shortly.", ephemeral=True)
+        return
+    await interaction.response.defer()
+    log(f"Antigravity history request via /antigravity-history")
+    await check_and_handle_relay("antigravity history", interaction.followup.send, interaction.user.id, action="history")
+
+
+@tree.command(name="antigravity-new-chat", description="Start a fresh conversation/session in Antigravity")
+async def antigravity_new_chat_cmd(interaction: discord.Interaction):
+    if not state_manager.check_turn("bridge"):
+        await interaction.response.send_message("⏳ Another bot is processing. Try again shortly.", ephemeral=True)
+        return
+    await interaction.response.defer()
+    log(f"Antigravity new-chat request via /antigravity-new-chat")
+    await check_and_handle_relay("antigravity new-chat", interaction.followup.send, interaction.user.id, action="new-chat")
+
+
+@tree.command(name="oc-desktop", description="Send a prompt to OpenCode Desktop via relay")
+async def oc_desktop_cmd(interaction: discord.Interaction, prompt: str):
+    if not state_manager.check_turn("bridge"):
+        await interaction.response.send_message("⏳ Another bot is processing. Try again shortly.", ephemeral=True)
+        return
+    await interaction.response.defer()
+    log(f"OpenCode Desktop prompt via /oc-desktop: \"{prompt[:80]}\"")
+    await check_and_handle_opencode_relay(f"oc-desktop {prompt}", interaction.followup.send, interaction.user.id)
+
+@tree.command(name="oc-desktop-status", description="Check OpenCode Desktop relay health")
+async def oc_desktop_status_cmd(interaction: discord.Interaction):
+    if not state_manager.check_turn("bridge"):
+        await interaction.response.send_message("⏳ Another bot is processing. Try again shortly.", ephemeral=True)
+        return
+    await interaction.response.defer()
+    log("OpenCode Desktop status request via /oc-desktop-status")
+    await check_and_handle_opencode_relay("oc-desktop status", interaction.followup.send, interaction.user.id, action="status")
+
+@tree.command(name="oc-desktop-new-chat", description="Start a fresh conversation in OpenCode Desktop")
+async def oc_desktop_new_chat_cmd(interaction: discord.Interaction):
+    if not state_manager.check_turn("bridge"):
+        await interaction.response.send_message("⏳ Another bot is processing. Try again shortly.", ephemeral=True)
+        return
+    await interaction.response.defer()
+    log("OpenCode Desktop new-chat request via /oc-desktop-new-chat")
+    await check_and_handle_opencode_relay("oc-desktop new-chat", interaction.followup.send, interaction.user.id, action="new-chat")
+
+
 @tree.command(name="help", description="Show all available commands")
 async def slash_help(interaction: discord.Interaction):
     help_text = (
@@ -784,6 +942,9 @@ async def slash_help(interaction: discord.Interaction):
         "`/session show` — Show recent message history\n"
         "`/bridge-model` — Switch Bridge model presets\n"
         "`/antigravity-model` — Switch Antigravity model via relay\n"
+        "`/oc-desktop <prompt>` — Send a prompt to OpenCode Desktop via relay\n"
+        "`/oc-desktop-status` — Check OpenCode Desktop relay health\n"
+        "`/oc-desktop-new-chat` — Start a fresh conversation in OpenCode Desktop\n"
         "`/web-llm <provider> <prompt>` — Query an LLM web UI via browser automation\n"
         "`/web-llm-status` — Show web LLM session health and rate limits\n"
         "`/web-llm-login <provider>` — Launch manual login flow for a provider\n"
@@ -807,6 +968,7 @@ async def slash_help(interaction: discord.Interaction):
     provider=[
         discord.app_commands.Choice(name="auto", value="auto"),
         discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="deepseek", value="deepseek"),
         discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
         discord.app_commands.Choice(name="claude", value="claude"),
     ]
@@ -816,6 +978,7 @@ async def slash_web_llm(
     provider: str,
     prompt: str,
     file: discord.Attachment | None = None,
+    session: str | None = None,
 ):
     if not state_manager.check_turn("bridge"):
         await interaction.response.send_message(
@@ -825,7 +988,7 @@ async def slash_web_llm(
         return
 
     await interaction.response.defer()
-    log(f"Slash /web-llm from {interaction.user} (provider={provider}): \"{prompt[:100]}\"")
+    log(f"Slash /web-llm from {interaction.user} (provider={provider}, session={session}): \"{prompt[:100]}\"")
     
     if not browser_mgr:
         await interaction.followup.send("❌ Browser manager is not running.")
@@ -846,7 +1009,7 @@ async def slash_web_llm(
             return
 
     try:
-        result = await browser_mgr.query(provider, prompt, file_paths=local_files)
+        result = await browser_mgr.query(provider, prompt, file_paths=local_files, session_id_or_name=session)
         if result.success:
             state_manager.transition_by_response(result.response, "bridge")
             await _send_long(interaction.followup.send, result.response)
@@ -856,6 +1019,14 @@ async def slash_web_llm(
                     await interaction.followup.send(files=files)
                 except Exception as e:
                     log(f"Failed to send query files: {e}")
+                finally:
+                    for path in result.file_paths:
+                        try:
+                            if os.path.exists(path):
+                                os.remove(path)
+                                log(f"Cleaned up downloaded file: {path}")
+                        except Exception as delete_err:
+                            log(f"Failed to delete downloaded file {path}: {delete_err}")
         else:
             msg = f"❌ **Error executing query via {result.provider}:** {result.error}"
             if result.screenshot_path:
@@ -877,21 +1048,27 @@ async def slash_web_llm(
 
 
 @tree.command(name="gemini", description="Query Gemini via browser automation")
-@discord.app_commands.describe(prompt="Prompt to send to Gemini", file="Optional file to upload")
-async def slash_gemini(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
-    await slash_web_llm.callback(interaction, "gemini", prompt, file)
+@discord.app_commands.describe(prompt="Prompt to send to Gemini", file="Optional file to upload", session="Registry name or index of an existing chat session to resume")
+async def slash_gemini(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None, session: str | None = None):
+    await slash_web_llm.callback(interaction, "gemini", prompt, file, session)
 
 
 @tree.command(name="chatgpt", description="Query ChatGPT via browser automation")
-@discord.app_commands.describe(prompt="Prompt to send to ChatGPT", file="Optional file to upload")
-async def slash_chatgpt(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
-    await slash_web_llm.callback(interaction, "chatgpt", prompt, file)
+@discord.app_commands.describe(prompt="Prompt to send to ChatGPT", file="Optional file to upload", session="Registry name or index of an existing chat session to resume")
+async def slash_chatgpt(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None, session: str | None = None):
+    await slash_web_llm.callback(interaction, "chatgpt", prompt, file, session)
 
 
 @tree.command(name="claude", description="Query Claude via browser automation")
-@discord.app_commands.describe(prompt="Prompt to send to Claude", file="Optional file to upload")
-async def slash_claude(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None):
-    await slash_web_llm.callback(interaction, "claude", prompt, file)
+@discord.app_commands.describe(prompt="Prompt to send to Claude", file="Optional file to upload", session="Registry name or index of an existing chat session to resume")
+async def slash_claude(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None, session: str | None = None):
+    await slash_web_llm.callback(interaction, "claude", prompt, file, session)
+
+
+@tree.command(name="deepseek", description="Query DeepSeek via browser automation")
+@discord.app_commands.describe(prompt="Prompt to send to DeepSeek", file="Optional file to upload", session="Registry name or index of an existing chat session to resume")
+async def slash_deepseek(interaction: discord.Interaction, prompt: str, file: discord.Attachment | None = None, session: str | None = None):
+    await slash_web_llm.callback(interaction, "deepseek", prompt, file, session)
 
 
 @tree.command(name="web-llm-status", description="Show session health and rate limit status")
@@ -923,11 +1100,115 @@ async def slash_web_llm_status(interaction: discord.Interaction):
     await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
 
+@tree.command(name="web-session", description="Manage web browser automation chat sessions")
+@discord.app_commands.describe(
+    action="Choice of action: list, rename, delete, switch, new, history",
+    provider="Choice of provider: chatgpt, claude, or gemini",
+    session="The session ID or name (required for rename, delete, switch, new, or history)",
+    new_name="The new name (required for rename)"
+)
+@discord.app_commands.choices(
+    action=[
+        discord.app_commands.Choice(name="list", value="list"),
+        discord.app_commands.Choice(name="rename", value="rename"),
+        discord.app_commands.Choice(name="delete", value="delete"),
+        discord.app_commands.Choice(name="switch", value="switch"),
+        discord.app_commands.Choice(name="new", value="new"),
+        discord.app_commands.Choice(name="history", value="history"),
+    ],
+    provider=[
+        discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
+        discord.app_commands.Choice(name="claude", value="claude"),
+    ]
+)
+async def slash_web_session(
+    interaction: discord.Interaction,
+    action: str,
+    provider: str,
+    session: str | None = None,
+    new_name: str | None = None
+):
+    if not browser_mgr:
+        await interaction.response.send_message("❌ Browser manager is not running.", ephemeral=True)
+        return
+
+    if action == "list":
+        sessions = browser_mgr.session_registry.get_sessions(provider)
+        if not sessions:
+            await interaction.response.send_message(f"No saved sessions for **{provider.upper()}**.", ephemeral=True)
+            return
+        msg = f"Saved chat sessions for **{provider.upper()}**:\n"
+        for s in sessions:
+            msg += f"• **{s['id']}**: {s['title']} — <{s['url']}>\n"
+        await interaction.response.send_message(msg[:1900], ephemeral=True)
+    elif action == "rename":
+        if not session or not new_name:
+            await interaction.response.send_message("❌ Both `session` and `new_name` parameters are required for rename.", ephemeral=True)
+            return
+        success = browser_mgr.session_registry.rename_session(provider, session, new_name)
+        if success:
+            await interaction.response.send_message(f"✅ Renamed session '{session}' to '{new_name}' for **{provider.upper()}**.", ephemeral=True)
+        else:
+            await interaction.response.send_message(f"❌ Session '{session}' not found for **{provider.upper()}**.", ephemeral=True)
+    elif action == "delete":
+        if not session:
+            await interaction.response.send_message("❌ `session` parameter is required for delete.", ephemeral=True)
+            return
+        success = browser_mgr.session_registry.delete_session(provider, session)
+        if success:
+            await interaction.response.send_message(f"✅ Removed session '{session}' from registry for **{provider.upper()}**.", ephemeral=True)
+        else:
+            await interaction.response.send_message(f"❌ Session '{session}' not found for **{provider.upper()}**.", ephemeral=True)
+    elif action == "switch":
+        if not session:
+            await interaction.response.send_message("❌ `session` parameter is required for switch.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        result = await browser_mgr.query(provider, "", session_id_or_name=session)
+        if result.success:
+            await interaction.followup.send(f"✅ Switched active conversation for **{provider.upper()}** to '{session}'.")
+        else:
+            await interaction.followup.send(f"❌ Failed to switch: {result.error}")
+    elif action == "new":
+        await interaction.response.defer(ephemeral=True)
+        result = await browser_mgr.query(provider, "Hello", new_conversation=True)
+        if result.success:
+            sessions = browser_mgr.session_registry.get_sessions(provider)
+            if sessions and session:
+                latest = sessions[-1]
+                browser_mgr.session_registry.rename_session(provider, latest["id"], session)
+                await interaction.followup.send(f"✅ Started a fresh conversation for **{provider.upper()}** named '{session}'.")
+            else:
+                await interaction.followup.send(f"✅ Started a fresh conversation for **{provider.upper()}**.")
+        else:
+            await interaction.followup.send(f"❌ Failed to start new chat: {result.error}")
+    elif action == "history":
+        if not session:
+            await interaction.response.send_message("❌ `session` parameter is required for history.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+        result = await browser_mgr.get_history(provider, session)
+        if result.success:
+            transcript = result.response
+            if len(transcript) <= 1800:
+                await interaction.followup.send(f"### History for **{provider.upper()}** session '{session}':\n{transcript}")
+            else:
+                import io
+                import discord
+                fp = io.BytesIO(transcript.encode('utf-8'))
+                file = discord.File(fp, filename=f"{provider}_history_{session}.md")
+                await interaction.followup.send(f"✅ History transcript for **{provider.upper()}** session '{session}':", file=file)
+        else:
+            await interaction.followup.send(f"❌ Failed to fetch history: {result.error}")
+
+
 @tree.command(name="web-llm-login", description="Launch manual login flow for a provider")
 @discord.app_commands.describe(provider="Choice of provider: chatgpt, claude, or gemini")
 @discord.app_commands.choices(
     provider=[
         discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="deepseek", value="deepseek"),
         discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
         discord.app_commands.Choice(name="claude", value="claude"),
     ]
@@ -958,6 +1239,7 @@ async def slash_web_llm_login(interaction: discord.Interaction, provider: str):
 @discord.app_commands.choices(
     provider=[
         discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="deepseek", value="deepseek"),
         discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
         discord.app_commands.Choice(name="claude", value="claude"),
     ],
@@ -998,6 +1280,7 @@ async def slash_web_llm_session(interaction: discord.Interaction, provider: str,
 @discord.app_commands.choices(
     provider=[
         discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="deepseek", value="deepseek"),
         discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
         discord.app_commands.Choice(name="claude", value="claude"),
     ]
@@ -1011,6 +1294,7 @@ async def slash_login(interaction: discord.Interaction, provider: str):
 @discord.app_commands.choices(
     provider=[
         discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="deepseek", value="deepseek"),
         discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
         discord.app_commands.Choice(name="claude", value="claude"),
     ]
@@ -1024,6 +1308,7 @@ async def slash_verify(interaction: discord.Interaction, provider: str):
 @discord.app_commands.choices(
     provider=[
         discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="deepseek", value="deepseek"),
         discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
         discord.app_commands.Choice(name="claude", value="claude"),
     ]
@@ -1037,6 +1322,7 @@ async def slash_new_chat(interaction: discord.Interaction, provider: str):
 @discord.app_commands.choices(
     provider=[
         discord.app_commands.Choice(name="gemini", value="gemini"),
+        discord.app_commands.Choice(name="deepseek", value="deepseek"),
         discord.app_commands.Choice(name="chatgpt", value="chatgpt"),
         discord.app_commands.Choice(name="claude", value="claude"),
     ]
@@ -1048,6 +1334,16 @@ async def slash_invalidate(interaction: discord.Interaction, provider: str):
 @tree.command(name="web-status", description="Show browser session health and rate limit status")
 async def slash_web_status_alias(interaction: discord.Interaction):
     await slash_web_llm_status.callback(interaction)
+
+
+@tree.command(name="cancel", description="Cancel the current generation in progress")
+async def slash_cancel(interaction: discord.Interaction):
+    global _cancel_event
+    if _cancel_event is None:
+        _cancel_event = asyncio.Event()
+    _cancel_event.set()
+    await interaction.response.send_message("⏹️ Cancelling current generation...", ephemeral=True)
+    log(f"CANCEL requested by {interaction.user}")
 
 
 @tree.command(name="stop", description="Stop the bot")
@@ -1087,7 +1383,7 @@ async def slash_status_turn(interaction: discord.Interaction):
     )
 
 
-async def check_and_handle_relay(prompt: str, send_func, author_id: int) -> bool:
+async def check_and_handle_relay(prompt: str, send_func, author_id: int, action: str = "prompt") -> bool:
     if not prompt.lower().startswith("antigravity "):
         return False
 
@@ -1098,10 +1394,21 @@ async def check_and_handle_relay(prompt: str, send_func, author_id: int) -> bool
         return True
 
     cmd = prompt[len("antigravity "):].strip()
+    
+    # Auto-detect action from command text if action is default "prompt"
+    if action == "prompt":
+        cmd_l = cmd.lower()
+        if cmd_l == "status":
+            action = "status"
+        elif cmd_l in ["new-chat", "new_chat", "reset"]:
+            action = "new-chat"
+        elif cmd_l in ["history", "transcript"]:
+            action = "history"
+
     req_id = str(time.time())
     _last_seen_in_id = None
 
-    log(f"[Relay] Writing request {req_id} for command: {cmd[:80]}")
+    log(f"[Relay] Writing request {req_id} ({action}) for command: {cmd[:80]}")
 
     # ── Write input with lock coordination ──────────────────────────────
     if not await asyncio.to_thread(acquire_relay_lock, timeout=8.0):
@@ -1116,6 +1423,7 @@ async def check_and_handle_relay(prompt: str, send_func, author_id: int) -> bool
                 json.dump({
                     "id": req_id,
                     "status": "pending",
+                    "action": action,
                     "command": cmd,
                     "timestamp": time.time()
                 }, f, indent=2)
@@ -1130,7 +1438,7 @@ async def check_and_handle_relay(prompt: str, send_func, author_id: int) -> bool
     finally:
         release_relay_lock()
 
-    await send_func(f"⏳ Sent command to Antigravity (Request ID: `{req_id}`). Waiting...")
+    await send_func(f"⏳ Sent command to Antigravity (Request ID: `{req_id}`, Action: `{action}`). Waiting...")
 
     # ── Poll with contention detection & re-submit ──────────────────────
     deadline = time.monotonic() + RELAY_MAX_WAIT
@@ -1160,6 +1468,7 @@ async def check_and_handle_relay(prompt: str, send_func, author_id: int) -> bool
                                     json.dump({
                                         "id": req_id,
                                         "status": "pending",
+                                        "action": action,
                                         "command": cmd,
                                         "timestamp": time.time(),
                                         "retry": retry_idx
@@ -1194,7 +1503,13 @@ async def check_and_handle_relay(prompt: str, send_func, author_id: int) -> bool
             output = data.get("output", "No output returned.")
 
             if status == "completed":
-                await _send_long(send_func, f"🤖 **Antigravity Response:**\n{output}")
+                if action == "history" and len(output) > 1800:
+                    import io
+                    fp = io.BytesIO(output.encode('utf-8'))
+                    file = discord.File(fp, filename="antigravity_history.md")
+                    await send_func(content="✅ **Antigravity History Transcript:**", file=file)
+                else:
+                    await _send_long(send_func, f"🤖 **Antigravity Response:**\n{output}")
                 state_manager.set_state("user", f"relay_complete_{req_id}")
                 return True
 
@@ -1209,6 +1524,99 @@ async def check_and_handle_relay(prompt: str, send_func, author_id: int) -> bool
 
     await send_func(f"❌ Timed out waiting for Antigravity response (Request ID: `{req_id}`).")
     state_manager.set_state("user", f"relay_timeout_{req_id}")
+    return True
+
+
+async def check_and_handle_opencode_relay(prompt: str, send_func, author_id: int, action: str = "prompt") -> bool:
+    if not prompt.lower().startswith("oc-desktop ") and not prompt.lower().startswith("/oc-desktop ") and not prompt.lower().startswith("oc-desktop:"):
+        return False
+
+    cmd = prompt.split(" ", 1)[1].strip() if " " in prompt else ""
+
+    if action == "prompt":
+        cmd_l = cmd.lower()
+        if cmd_l in ("status",):
+            action = "status"
+        elif cmd_l in ("new-chat", "new_chat", "reset"):
+            action = "new-chat"
+        elif cmd_l in ("history", "transcript"):
+            action = "history"
+
+    req_id = str(time.time())
+    log(f"[OCRelay] Writing request {req_id} ({action}) for: {cmd[:80]}")
+
+    try:
+        import tempfile
+        tmp_fd, tmp_path = tempfile.mkstemp(dir=str(RELAY_DIR), prefix="opencode_in_", suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+                json.dump({
+                    "id": req_id, "status": "pending",
+                    "action": action, "command": cmd,
+                    "timestamp": time.time()
+                }, f, indent=2)
+            os.replace(tmp_path, OC_RELAY_IN)
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
+    except Exception as e:
+        await send_func(f"❌ Error writing OpenCode relay input: {e}")
+        return True
+
+    initial_msg = await send_func(f"⏳ OpenCode Desktop: sent `{action}` command, waiting...")
+
+    deadline = time.monotonic() + OC_RELAY_MAX_WAIT
+    last_streamed = ""
+    last_edit = 0.0
+    while time.monotonic() < deadline:
+        await asyncio.sleep(OC_RELAY_POLL_INTERVAL)
+        try:
+            data = json.loads(OC_RELAY_OUT.read_text(encoding="utf-8"))
+        except (FileNotFoundError, json.JSONDecodeError, OSError):
+            continue
+        if data.get("id") != req_id:
+            continue
+        status = data.get("status", "")
+        output = data.get("output", "No output returned.")
+        if status == "streaming" and output != last_streamed:
+            last_streamed = output
+            now = time.monotonic()
+            if now - last_edit >= 3.0:
+                last_edit = now
+                try:
+                    truncated = output[:1900] + "\n…" if len(output) > 1900 else output
+                    await initial_msg.edit(content=f"💻 **OpenCode Desktop** (streaming…)\n{truncated}")
+                except:
+                    pass
+            continue
+        if status == "completed":
+            try:
+                if action == "history" and len(output) > 1800:
+                    import io
+                    fp = io.BytesIO(output.encode("utf-8"))
+                    file = discord.File(fp, filename="opencode_history.md")
+                    await initial_msg.edit(content="✅ **OpenCode Desktop History:**", attachments=[])
+                    await send_func(content="✅ **OpenCode Desktop History:**", file=file)
+                elif len(output) > 1900:
+                    await initial_msg.edit(content="✅ **OpenCode Desktop Response:** (full output below)")
+                    await _send_long(send_func, f"💻 **OpenCode Desktop Response:**\n{output}")
+                else:
+                    await initial_msg.edit(content=f"💻 **OpenCode Desktop Response:**\n{output}")
+            except:
+                await _send_long(send_func, f"💻 **OpenCode Desktop Response:**\n{output}")
+            return True
+        if status == "failed":
+            try:
+                await initial_msg.edit(content=f"❌ **OpenCode Desktop Error:**\n{data.get('error', output)[:1900]}")
+            except:
+                await send_func(f"❌ **OpenCode Desktop Error:**\n{data.get('error', output)}")
+            return True
+
+    try:
+        await initial_msg.edit(content=f"❌ Timed out waiting for OpenCode Desktop response (ID: `{req_id}`).")
+    except:
+        await send_func(f"❌ Timed out waiting for OpenCode Desktop response (Request ID: `{req_id}`).")
     return True
 
 
@@ -1259,27 +1667,134 @@ async def on_message(message):
                 client.loop.create_task(run_login())
                 return
                 
-            # 2. /web-llm
-            elif cmd == "/web-llm":
+            # 1.1 /web-session text command
+            elif cmd == "/web-session":
+                if len(args) < 2:
+                    await message.channel.send("❌ Usage: `/web-session <action> <provider> [session] [new_name]`")
+                    return
+                action = args[0].lower()
+                provider = args[1].lower()
+                if provider not in ["chatgpt", "claude", "gemini"]:
+                    await message.channel.send("❌ Invalid provider. Choose chatgpt, claude, or gemini.")
+                    return
+                    
+                if action == "list":
+                    sessions = browser_mgr.session_registry.get_sessions(provider)
+                    if not sessions:
+                        await message.channel.send(f"No saved sessions for **{provider.upper()}**.")
+                        return
+                    msg = f"Saved chat sessions for **{provider.upper()}**:\n"
+                    for s in sessions:
+                        msg += f"• **{s['id']}**: {s['title']} — <{s['url']}>\n"
+                    await message.channel.send(msg[:1900])
+                elif action == "rename":
+                    if len(args) < 4:
+                        await message.channel.send("❌ Usage: `/web-session rename <provider> <session> <new_name>`")
+                        return
+                    session = args[2]
+                    new_name = " ".join(args[3:])
+                    success = browser_mgr.session_registry.rename_session(provider, session, new_name)
+                    if success:
+                        await message.channel.send(f"✅ Renamed session '{session}' to '{new_name}' for **{provider.upper()}**.")
+                    else:
+                        await message.channel.send(f"❌ Session '{session}' not found for **{provider.upper()}**.")
+                elif action == "delete":
+                    if len(args) < 3:
+                        await message.channel.send("❌ Usage: `/web-session delete <provider> <session>`")
+                        return
+                    session = args[2]
+                    success = browser_mgr.session_registry.delete_session(provider, session)
+                    if success:
+                        await message.channel.send(f"✅ Removed session '{session}' from registry for **{provider.upper()}**.")
+                    else:
+                        await message.channel.send(f"❌ Session '{session}' not found for **{provider.upper()}**.")
+                elif action == "switch":
+                    if len(args) < 3:
+                        await message.channel.send("❌ Usage: `/web-session switch <provider> <session>`")
+                        return
+                    session = args[2]
+                    await message.channel.send(f"⏳ Switching active conversation to '{session}'...")
+                    result = await browser_mgr.query(provider, "", session_id_or_name=session)
+                    if result.success:
+                        await message.channel.send(f"✅ Switched active conversation for **{provider.upper()}** to '{session}'.")
+                    else:
+                        await message.channel.send(f"❌ Failed to switch: {result.error}")
+                elif action == "new":
+                    session_name = args[2] if len(args) > 2 else None
+                    await message.channel.send(f"⏳ Starting new conversation for **{provider.upper()}**...")
+                    result = await browser_mgr.query(provider, "Hello", new_conversation=True)
+                    if result.success:
+                        sessions = browser_mgr.session_registry.get_sessions(provider)
+                        if sessions and session_name:
+                            latest = sessions[-1]
+                            browser_mgr.session_registry.rename_session(provider, latest["id"], session_name)
+                            await message.channel.send(f"✅ Started a fresh conversation for **{provider.upper()}** named '{session_name}'.")
+                        else:
+                            await message.channel.send(f"✅ Started a fresh conversation for **{provider.upper()}**.")
+                    else:
+                        await message.channel.send(f"❌ Failed to start new chat: {result.error}")
+                elif action == "history":
+                    if len(args) < 3:
+                        await message.channel.send("❌ Usage: `/web-session history <provider> <session>`")
+                        return
+                    session = args[2]
+                    await message.channel.send(f"⏳ Fetching history for '{session}'...")
+                    result = await browser_mgr.get_history(provider, session)
+                    if result.success:
+                        transcript = result.response
+                        if len(transcript) <= 1800:
+                            await message.channel.send(f"### History for **{provider.upper()}** session '{session}':\n{transcript}")
+                        else:
+                            import io
+                            fp = io.BytesIO(transcript.encode('utf-8'))
+                            file = discord.File(fp, filename=f"{provider}_history_{session}.md")
+                            await message.channel.send(f"✅ History transcript for **{provider.upper()}** session '{session}':", file=file)
+                    else:
+                        await message.channel.send(f"❌ Failed to fetch history: {result.error}")
+                return
+
+            # 2. /web-llm, /chatgpt, /claude, /gemini, /deepseek fallback
+            elif cmd in ["/web-llm", "/chatgpt", "/claude", "/gemini", "/deepseek"]:
                 provider = "auto"
                 prompt_str = ""
-                if len(args) >= 2:
-                    first_arg = args[0].lower()
-                    if first_arg.startswith("provider:"):
-                        provider = first_arg.split(":", 1)[1].strip()
-                        prompt_str = " ".join(args[1:])
-                    elif first_arg in ["gemini", "chatgpt", "claude", "auto"]:
-                        provider = first_arg
-                        prompt_str = " ".join(args[1:])
-                    else:
-                        prompt_str = " ".join(args)
-                elif args:
+                if cmd == "/chatgpt":
+                    provider = "chatgpt"
                     prompt_str = " ".join(args)
+                elif cmd == "/claude":
+                    provider = "claude"
+                    prompt_str = " ".join(args)
+                elif cmd == "/gemini":
+                    provider = "gemini"
+                    prompt_str = " ".join(args)
+                elif cmd == "/deepseek":
+                    provider = "deepseek"
+                    prompt_str = " ".join(args)
+                else:
+                    if len(args) >= 2:
+                        first_arg = args[0].lower()
+                        if first_arg.startswith("provider:"):
+                            provider = first_arg.split(":", 1)[1].strip()
+                            prompt_str = " ".join(args[1:])
+                        elif first_arg in ["gemini", "deepseek", "chatgpt", "claude", "auto"]:
+                            provider = first_arg
+                            prompt_str = " ".join(args[1:])
+                        else:
+                            prompt_str = " ".join(args)
+                    elif args:
+                        prompt_str = " ".join(args)
                     
                 if prompt_str.startswith("prompt:"):
                     prompt_str = prompt_str[7:].strip()
                     
-                if not prompt_str:
+                session_name = None
+                # Parse session name/ID if prompt_str starts with s:<name> or session:<name>
+                import re
+                session_match = re.match(r"^\s*(?:session|s):(\S+)(.*)", prompt_str, re.IGNORECASE | re.DOTALL)
+                if session_match:
+                    session_name = session_match.group(1).strip()
+                    prompt_str = session_match.group(2).strip()
+
+                if not prompt_str and not session_name:
                     await message.channel.send("❌ Prompt cannot be empty.")
                     return
                 if not browser_mgr:
@@ -1303,7 +1818,7 @@ async def on_message(message):
 
                 async with message.channel.typing():
                     try:
-                        result = await browser_mgr.query(provider, prompt_str, file_paths=local_files)
+                        result = await browser_mgr.query(provider, prompt_str, file_paths=local_files, session_id_or_name=session_name)
                         if result.success:
                             state_manager.transition_by_response(result.response, "bridge")
                             await _send_long(message.channel.send, result.response)
@@ -1395,11 +1910,51 @@ async def on_message(message):
                 if not prompt_str:
                     await message.channel.send("❌ Prompt cannot be empty.")
                     return
+                
+                local_files = []
+                if message.attachments:
+                    try:
+                        temp_dir = Path(browser_mgr.config.downloads_dir)
+                        temp_dir.mkdir(parents=True, exist_ok=True)
+                        for att in message.attachments:
+                            local_path = temp_dir / att.filename
+                            await att.save(str(local_path))
+                            local_files.append(str(local_path))
+                            log(f"Downloaded text attachment {att.filename} to {local_path}")
+                    except Exception as e:
+                        log(f"Failed to download attachments: {e}")
+                        await message.channel.send(f"⚠️ Failed to download attachments: {e}")
+                        return
+
                 async with message.channel.typing():
-                    async def send_fn(text):
-                        state_manager.transition_by_response(text, "bridge")
-                        await message.channel.send(text)
-                    await _process_prompt_with_fallback(send_fn, prompt_str, str(message.author), "msg")
+                    async def send_fn(text=None, **kwargs):
+                        if text:
+                            state_manager.transition_by_response(text, "bridge")
+                            await message.channel.send(content=text, **kwargs)
+                        else:
+                            await message.channel.send(**kwargs)
+                    try:
+                        # Fetch recent channel messages as context!
+                        history_context = await get_channel_context_history(message.channel, client, limit=15)
+                        if history_context:
+                            formatted_history = ""
+                            for h in history_context:
+                                if h['role'] == 'assistant':
+                                    formatted_history += f"- RoketPunchaBluu: {h['content']}\n"
+                                else:
+                                    formatted_history += f"- {h['content']}\n"
+                            context_prompt = f"[Recent Channel History:\n{formatted_history}]\n\nUser's prompt: {prompt_str}"
+                        else:
+                            context_prompt = prompt_str
+                        await _process_prompt_with_fallback(send_fn, context_prompt, str(message.author), "msg", file_paths=local_files, force_opencode=True)
+                    finally:
+                        for fpath in local_files:
+                            try:
+                                if os.path.exists(fpath):
+                                    os.remove(fpath)
+                                    log(f"Cleaned up temporary file: {fpath}")
+                            except Exception as e:
+                                log(f"Failed to delete temporary file {fpath}: {e}")
                 return
                 
             # 6. /status
@@ -1561,6 +2116,10 @@ async def on_message(message):
     if await check_and_handle_relay(prompt, message.channel.send, message.author.id):
         return
 
+    # Check if this is an OpenCode Desktop relay command
+    if await check_and_handle_opencode_relay(prompt, message.channel.send, message.author.id):
+        return
+
     local_files = []
     if message.attachments:
         try:
@@ -1577,17 +2136,32 @@ async def on_message(message):
             return
 
     async with message.channel.typing():
-        async def send(text):
-            final_text = text
-            if message.author.id == IM_MINKOOK_ID:
-                mention_str = f"<@{IM_MINKOOK_ID}>"
-                if mention_str not in text and f"<@!{IM_MINKOOK_ID}>" not in text:
-                    final_text = f"{mention_str} {text}"
-            state_manager.transition_by_response(final_text, "bridge")
-            await message.channel.send(final_text)
+        async def send(text=None, **kwargs):
+            if text:
+                final_text = text
+                if message.author.id == IM_MINKOOK_ID:
+                    mention_str = f"<@{IM_MINKOOK_ID}>"
+                    if mention_str not in text and f"<@!{IM_MINKOOK_ID}>" not in text:
+                        final_text = f"{mention_str} {text}"
+                state_manager.transition_by_response(final_text, "bridge")
+                await message.channel.send(content=final_text, **kwargs)
+            else:
+                await message.channel.send(**kwargs)
         try:
             _last_response_time = time.time()
-            await _process_prompt_with_fallback(send, prompt, str(message.author), "msg", file_paths=local_files)
+            # Fetch recent channel messages as context!
+            history_context = await get_channel_context_history(message.channel, client, limit=15)
+            if history_context:
+                formatted_history = ""
+                for h in history_context:
+                    if h['role'] == 'assistant':
+                        formatted_history += f"- RoketPunchaBluu: {h['content']}\n"
+                    else:
+                        formatted_history += f"- {h['content']}\n"
+                context_prompt = f"[Recent Channel History:\n{formatted_history}]\n\nUser's prompt: {prompt}"
+            else:
+                context_prompt = prompt
+            await _process_prompt_with_fallback(send, context_prompt, str(message.author), "msg", file_paths=local_files)
         except Exception as e:
             log(f"  -> msg handler error: {e}")
             await message.channel.send(f"Error: {e}")
@@ -1599,6 +2173,27 @@ async def on_message(message):
                         log(f"Cleaned up temporary file: {fpath}")
                 except Exception as e:
                     log(f"Failed to delete temporary file {fpath}: {e}")
+
+
+async def get_channel_context_history(channel, bot_client, limit=15):
+    history = []
+    try:
+        async for msg in channel.history(limit=limit):
+            content = msg.content.strip()
+            if not content and not msg.attachments:
+                continue
+            if msg.attachments:
+                files_str = ", ".join([att.filename for att in msg.attachments])
+                content = f"{content}\n[Attachments: {files_str}]".strip()
+            if msg.author.id == bot_client.user.id:
+                history.append({"role": "assistant", "content": content})
+            else:
+                author_name = msg.author.display_name
+                history.append({"role": "user", "content": f"{author_name}: {content}"})
+    except Exception as e:
+        log(f"Failed to fetch channel history: {e}")
+    history.reverse()
+    return history
 
 
 async def _send_long(sink, text):
@@ -1771,7 +2366,11 @@ if __name__ == "__main__":
         with open(LOGFILE, "a", encoding="utf-8") as f:
             f.write(line)
         safe = msg.encode("utf-8", errors="replace").decode("utf-8", errors="replace")
-        print(safe, flush=True)
+        try:
+            print(safe, flush=True)
+        except UnicodeEncodeError:
+            sys.stdout.buffer.write((safe + "\n").encode(sys.stdout.encoding, errors="replace"))
+            sys.stdout.buffer.flush()
 
     import logging
     class LogForwardHandler(logging.Handler):

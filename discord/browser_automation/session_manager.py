@@ -47,10 +47,11 @@ class SessionManager:
                 except Exception:
                     pass
 
-        # We create a new context with custom viewport and state
+        # We create a new context with custom viewport, user-agent, and state
+        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
         context = await browser.new_context(
-            viewport={"width": self.config.viewport_width, "height": self.config.viewport_height},
             storage_state=storage_state,
+            user_agent=user_agent,
         )
         return context
 
@@ -109,10 +110,12 @@ class SessionManager:
         logger.warning("[%s] Launching manual login window ...", provider)
 
         # Create a completely clean context (no storage state) so user can see clean login page
+        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
         context = await browser.new_context(
-            viewport={"width": self.config.viewport_width, "height": self.config.viewport_height},
+            user_agent=user_agent,
         )
         page = await context.new_page()
+        await page.bring_to_front()
 
         try:
             await page.goto(adapter.url, wait_until="domcontentloaded", timeout=60_000)
