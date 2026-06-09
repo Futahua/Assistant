@@ -1,4 +1,4 @@
-"""Workflow executor — runs multi-step plans with replanning."""
+"""Workflow executor — agent-loop: decide → dispatch → observe → repeat."""
 
 from __future__ import annotations
 
@@ -6,19 +6,13 @@ import logging
 import re
 from typing import Any
 
-from .workflow_planner import WorkflowPlan, WorkflowContext, WorkflowStep, replan, MAX_STEPS, MAX_REPLANS
+from .workflow_planner import WorkflowStep, WorkflowContext, decide_next_step, MAX_STEPS
 
 logger = logging.getLogger(__name__)
 
 
 class WorkflowExecutor:
-    """Executes a WorkflowPlan step by step, with periodic replanning.
-
-    Ownership:
-      - WorkflowExecutor owns: step dispatch, context management, replan loop
-      - Never directly manipulates Playwright objects
-      - web_llm steps are text-only (no tools, no planning, no recursion)
-    """
+    """Agent-loop executor: after each step, decide the next action."""
 
     def __init__(
         self,
@@ -28,91 +22,51 @@ class WorkflowExecutor:
         self.browser_mgr = browser_mgr
         self.model_name = model_name
 
-    async def execute(self, plan: WorkflowPlan) -> str:
-        """Execute a workflow plan, returning the final response string."""
+    async def execute(self, initial_prompt: str) -> str:
+        """Run the agent loop until answer or MAX_STEPS reached."""
         context = WorkflowContext()
-        total_steps = 0
-        replan_count = 0
-        remaining = list(plan.steps)
-        checkpoint_interval = 2
+        context.last_result = initial_prompt
 
-        while remaining and total_steps < MAX_STEPS:
-            step = remaining.pop(0)
-            total_steps += 1
+        while context.step_count < MAX_STEPS:
+            decision = await decide_next_step(context, self.browser_mgr, self.model_name)
+            context.step_count += 1
+
             logger.info(
-                "Workflow step %d/%d: id=%s action=%s",
-                total_steps, MAX_STEPS, step.id, step.action,
+                "Agent step %d/%d: action=%s",
+                context.step_count, MAX_STEPS, decision.action,
             )
 
-            result = await self._dispatch(step, context)
-            context.outputs[step.id] = result
+            if decision.action == "answer":
+                return decision.params.get("response", "")
 
-            if step.action in ("answer",):
-                return result
+            result = await self._dispatch(decision, context)
+            context.outputs.append(result)
+            context.last_result = result
 
-            if total_steps % checkpoint_interval == 0 and remaining:
-                if replan_count >= MAX_REPLANS:
-                    logger.info("Max replans (%d) reached, continuing with remaining steps", MAX_REPLANS)
-                    continue
-                replan_count += 1
-                decision = await replan(context, remaining, self.browser_mgr, self.model_name)
-                if decision.get("decision") == "enough":
-                    summary = decision.get("summary", "").strip()
-                    if summary:
-                        return summary
-                    return result
-                elif decision.get("decision") == "continue":
-                    new_steps = decision.get("plan", [])
-                    if new_steps:
-                        logger.info("Replan added %d new steps", len(new_steps))
-                        for s in new_steps[: MAX_STEPS - total_steps]:
-                            remaining.append(
-                                WorkflowStep(
-                                    id=str(s.get("id", f"replan_{replan_count}_{len(remaining)}")),
-                                    action=str(s.get("action", "search")),
-                                    params=s.get("params", {}),
-                                )
-                            )
-
-        # Produce final answer from accumulated context
-        if context.outputs:
-            lines = []
-            for sid, out in context.outputs.items():
-                lines.append(f"[{sid}]: {str(out)[:500]}")
-            return "\n\n".join(lines)
-
-        return "I couldn't find an answer."
+        return context.last_result or "I reached the step limit without finding an answer."
 
     async def _dispatch(self, step: WorkflowStep, context: WorkflowContext) -> str:
-        """Route a single step to its handler."""
         handler_map = {
             "search": self._search,
             "extract": self._extract,
             "browse": self._browse,
             "web_llm": self._web_llm,
-            "answer": self._answer,
         }
-        handler = handler_map.get(step.action, self._answer)
+        handler = handler_map.get(step.action)
+        if not handler:
+            return f"Unknown action: {step.action}"
         try:
             return await handler(step, context)
         except Exception as e:
-            logger.warning("Workflow step %s (%s) failed: %s", step.id, step.action, e)
-            return f"Step {step.id} failed: {e}"
-
-    def _resolve_input(self, step: WorkflowStep, context: WorkflowContext) -> dict:
-        """Resolve named references in params.input using context.outputs."""
-        resolved = dict(step.params)
-        input_ref = resolved.get("input")
-        if isinstance(input_ref, str) and input_ref in context.outputs:
-            resolved["input"] = context.outputs[input_ref]
-        return resolved
+            logger.warning("Step %s failed: %s", step.action, e)
+            return f"Step failed: {e}"
 
     async def _search(self, step: WorkflowStep, context: WorkflowContext) -> str:
-        """Perform a web search and return formatted results."""
         from .search_providers import web_search
 
-        params = self._resolve_input(step, context)
-        query = params.get("query", params.get("input", ""))
+        query = step.params.get("query", step.params.get("input", ""))
+        if not query:
+            query = context.last_result
         config = self.browser_mgr.config
         max_results = getattr(config, "agent_search_max_results", 5)
         results = await web_search(query, config, max_results=max_results)
@@ -125,13 +79,11 @@ class WorkflowExecutor:
         return "\n\n".join(lines)
 
     async def _extract(self, step: WorkflowStep, context: WorkflowContext) -> str:
-        """Extract content from a URL."""
         from .extract import extract_url
 
-        params = self._resolve_input(step, context)
-        url = params.get("url", params.get("input", ""))
+        url = step.params.get("url", step.params.get("input", ""))
         if not url:
-            url_match = re.search(r"https?://\S+", str(params))
+            url_match = re.search(r"https?://\S+", str(step.params))
             if url_match:
                 url = url_match.group(0).rstrip(".,;:!?)")
         if not url:
@@ -141,40 +93,17 @@ class WorkflowExecutor:
         return await extract_url(url, max_chars=max_chars)
 
     async def _browse(self, step: WorkflowStep, context: WorkflowContext) -> str:
-        """Launch a full browser agent session via web_do()."""
         from .agent_controller import web_do
 
-        params = self._resolve_input(step, context)
-        prompt = params.get("prompt", params.get("input", "browse the web"))
-        return await web_do(
-            prompt,
-            self.browser_mgr,
-            model_name=self.model_name,
-        )
+        prompt = step.params.get("prompt", step.params.get("input", "browse the web"))
+        return await web_do(prompt, self.browser_mgr, model_name=self.model_name)
 
     async def _web_llm(self, step: WorkflowStep, context: WorkflowContext) -> str:
-        """Query a web LLM (chatgpt/gemini/claude/deepseek).
-
-        Constraint: text-only, no tools, no planning, no recursion.
-        """
-        params = self._resolve_input(step, context)
-        provider = params.get("provider", "auto")
-        prompt = params.get("prompt", params.get("input", ""))
+        provider = step.params.get("provider", "auto")
+        prompt = step.params.get("prompt", step.params.get("input", ""))
         if not prompt:
             return "No prompt provided for web LLM."
-
         result = await self.browser_mgr.query(provider, prompt)
         if result.success:
             return result.response
         return f"Web LLM ({provider}) failed: {result.error}"
-
-    async def _answer(self, step: WorkflowStep, context: WorkflowContext) -> str:
-        """Return the final answer, using context if available."""
-        params = self._resolve_input(step, context)
-        prompt = params.get("prompt", params.get("input", ""))
-        if prompt:
-            return prompt
-        if context.outputs:
-            last_key = list(context.outputs.keys())[-1]
-            return str(context.outputs[last_key])
-        return ""
