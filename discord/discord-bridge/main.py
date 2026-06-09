@@ -2507,10 +2507,22 @@ async def on_message(message):
                 if mode == "workflow":
                     try:
                         log(f"Workflow triggered for: {prompt[:60]}")
+                        thinking = await message.channel.send(
+                            "\U0001f9e0 **Researching...**"
+                        )
+
+                        async def on_progress(emoji: str, status: str):
+                            try:
+                                await thinking.edit(
+                                    content=f"{emoji} **{status.capitalize()}**"
+                                )
+                            except Exception:
+                                pass
+
                         wf_executor = WorkflowExecutor(browser_mgr, model_name=MODEL_NAME)
-                        result = await wf_executor.execute(prompt)
+                        result = await wf_executor.execute(prompt, progress_callback=on_progress)
                         if result:
-                            await message.channel.send(result)
+                            await thinking.edit(content=result)
                             return
                     except Exception as wf_err:
                         log(f"Workflow failed, falling back: {wf_err}")

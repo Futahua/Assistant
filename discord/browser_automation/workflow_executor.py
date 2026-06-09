@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import Any
+from typing import Any, Callable, Coroutine
 
 from .workflow_planner import WorkflowStep, WorkflowContext, decide_next_step, MAX_STEPS
 
@@ -22,8 +22,16 @@ class WorkflowExecutor:
         self.browser_mgr = browser_mgr
         self.model_name = model_name
 
-    async def execute(self, initial_prompt: str) -> str:
-        """Run the agent loop until answer or MAX_STEPS reached."""
+    async def execute(
+        self,
+        initial_prompt: str,
+        progress_callback: Callable[[str, str], Coroutine] | None = None,
+    ) -> str:
+        """Run the agent loop until answer or MAX_STEPS reached.
+
+        ``progress_callback`` is called before each non-answer step with
+        ``(action_emoji, status_text)``, e.g. ``("🔍", "searching for news...")``.
+        """
         context = WorkflowContext()
         context.last_result = initial_prompt
 
@@ -37,13 +45,36 @@ class WorkflowExecutor:
             )
 
             if decision.action == "answer":
-                return decision.params.get("response", "")
+                return decision.params.get("response", decision.params.get("prompt", ""))
+
+            if progress_callback:
+                emoji, summary = self._step_summary(decision, context)
+                await progress_callback(emoji, summary)
 
             result = await self._dispatch(decision, context)
             context.outputs.append(result)
             context.last_result = result
 
         return context.last_result or "I reached the step limit without finding an answer."
+
+    def _step_summary(self, step: WorkflowStep, context: WorkflowContext) -> tuple[str, str]:
+        """Return (emoji, status_text) for a step."""
+        action = step.action
+        params = step.params
+        if action == "search":
+            q = params.get("query", "")[:60]
+            return "\U0001f50d", f"searching for {q}..."
+        elif action == "extract":
+            u = params.get("url", params.get("input", ""))[:60]
+            return "\U0001f4c4", f"extracting content from {u}..."
+        elif action == "browse":
+            p = params.get("prompt", params.get("input", ""))[:60]
+            return "\U0001f310", f"browsing: {p}..."
+        elif action == "web_llm":
+            prov = params.get("provider", "auto")
+            p = params.get("prompt", params.get("input", ""))[:60]
+            return "\U0001f916", f"asking {prov}: {p}..."
+        return "\u2753", f"running {action}..."
 
     async def _dispatch(self, step: WorkflowStep, context: WorkflowContext) -> str:
         handler_map = {
