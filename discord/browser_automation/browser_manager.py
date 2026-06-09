@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from .error_handler import (
     SessionExpiredError,
 )
 from .gemini_adapter import GeminiAdapter
+from .deepseek_adapter import DeepSeekAdapter
 from .session_manager import SessionManager
 from .stealth import STEALTH_ARGS, apply_stealth
 
@@ -29,6 +31,97 @@ if TYPE_CHECKING:
     from .base_adapter import ChatAdapter
 
 logger = logging.getLogger(__name__)
+
+
+class SessionRegistry:
+    """Manages friendly names, URLs, and indices for browser automation chat sessions."""
+
+    def __init__(self, filepath: Path) -> None:
+        self.filepath = filepath
+        self.data = {}
+        self.load()
+
+    def load(self) -> None:
+        if self.filepath.exists():
+            try:
+                with open(self.filepath, "r", encoding="utf-8") as f:
+                    self.data = json.load(f)
+            except Exception:
+                self.data = {}
+        else:
+            self.data = {}
+
+    def save(self) -> None:
+        self.filepath.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with open(self.filepath, "w", encoding="utf-8") as f:
+                json.dump(self.data, f, indent=2)
+        except Exception:
+            pass
+
+    def get_sessions(self, provider: str) -> list[dict]:
+        return self.data.setdefault(provider, [])
+
+    def add_session(self, provider: str, url: str, title: str) -> dict:
+        sessions = self.get_sessions(provider)
+        # Check if URL already exists
+        for s in sessions:
+            if s["url"] == url:
+                if title and s["title"] != title:
+                    s["title"] = title
+                    self.save()
+                return s
+        
+        # Determine next ID/index
+        idx = 1
+        if sessions:
+            numeric_ids = []
+            for s in sessions:
+                try:
+                    numeric_ids.append(int(s["id"]))
+                except ValueError:
+                    pass
+            if numeric_ids:
+                idx = max(numeric_ids) + 1
+        
+        entry = {
+            "id": str(idx),
+            "url": url,
+            "title": title or f"Conversation {idx}",
+            "last_used": time.time()
+        }
+        sessions.append(entry)
+        self.save()
+        return entry
+
+    def find_session(self, provider: str, id_or_name: str) -> dict | None:
+        sessions = self.get_sessions(provider)
+        id_or_name = id_or_name.strip().lower()
+        # First match exact ID
+        for s in sessions:
+            if s["id"].lower() == id_or_name:
+                return s
+        # Next match title (case insensitive substring)
+        for s in sessions:
+            if id_or_name in s["title"].lower():
+                return s
+        return None
+
+    def rename_session(self, provider: str, id_or_name: str, new_name: str) -> bool:
+        s = self.find_session(provider, id_or_name)
+        if s:
+            s["title"] = new_name
+            self.save()
+            return True
+        return False
+
+    def delete_session(self, provider: str, id_or_name: str) -> bool:
+        s = self.find_session(provider, id_or_name)
+        if s:
+            self.get_sessions(provider).remove(s)
+            self.save()
+            return True
+        return False
 
 
 @dataclass
@@ -41,6 +134,7 @@ class BrowserQueryResult:
     error: str | None = None
     screenshot_path: Path | None = None
     file_paths: list[str] = field(default_factory=list)
+    conversation_url: str | None = None
 
 
 class BrowserManager:
@@ -61,6 +155,7 @@ class BrowserManager:
         self.config = config or BrowserConfig.load_from_env()
         self.session_manager = SessionManager(self.config)
         self.rate_limit_tracker = RateLimitTracker()
+        self.session_registry = SessionRegistry(self.config.sessions_dir / "sessions_registry.json")
 
         self.playwright: Any = None
         self.browser: Browser | None = None
@@ -73,6 +168,7 @@ class BrowserManager:
         self.adapters["chatgpt"] = ChatGPTAdapter("chatgpt", "https://chatgpt.com", self.config)
         self.adapters["claude"] = ClaudeAdapter("claude", "https://claude.ai/new", self.config)
         self.adapters["gemini"] = GeminiAdapter("gemini", "https://gemini.google.com/app", self.config)
+        self.adapters["deepseek"] = DeepSeekAdapter("deepseek", "https://chat.deepseek.com/", self.config)
 
         # Initialize query serialization locks
         for provider in self.adapters:
@@ -90,23 +186,19 @@ class BrowserManager:
         logger.info("Starting BrowserManager (headless=%s) ...", self.config.headless)
         self.playwright = await async_playwright().start()
 
-        # Try to connect to an existing debugging port first (CDP sharing)
-        try:
-            self.browser = await self.playwright.chromium.connect_over_cdp("http://localhost:9223")
-            logger.info("Connected to existing browser instance via CDP on port 9223")
-            self._is_cdp_client = True
-        except Exception:
-            logger.info("No existing browser found on port 9223. Launching new Chromium instance...")
-            launch_args = list(STEALTH_ARGS)
-            if not any(arg.startswith("--remote-debugging-port") for arg in launch_args):
-                launch_args.append("--remote-debugging-port=9223")
+        # Always launch a fresh Chromium instance (skip CDP reuse) to ensure visible window
+        logger.info("Launching fresh Chromium instance (headless=%s) ...", self.config.headless)
+        launch_args = list(STEALTH_ARGS)
+        if not any(arg.startswith("--remote-debugging-port") for arg in launch_args):
+            launch_args.append("--remote-debugging-port=9223")
 
-            self.browser = await self.playwright.chromium.launch(
-                headless=self.config.headless,
-                slow_mo=self.config.slow_mo,
-                args=launch_args,
-            )
-            self._is_cdp_client = False
+        self.browser = await self.playwright.chromium.launch(
+            headless=self.config.headless,
+            slow_mo=self.config.slow_mo,
+            args=launch_args,
+            ignore_default_args=["--no-startup-window"],
+        )
+        self._is_cdp_client = False
 
         # Pre-initialize contexts for each provider
         for provider in self.adapters:
@@ -115,7 +207,7 @@ class BrowserManager:
                 self.contexts[provider] = context
                 logger.info("[%s] Browser context created", provider)
             except Exception as e:
-                logger.error("Failed to create context for provider %s: %s", provider, e)
+                logger.exception("[%s] Failed to create context, continuing: %s", provider, e)
 
     async def stop(self) -> None:
         """Gracefully shut down all open pages, contexts, and clean up browser connections."""
@@ -182,6 +274,7 @@ class BrowserManager:
 
             try:
                 page = await context.new_page()
+                await page.bring_to_front()
                 await apply_stealth(page)
                 self.pages[provider] = page
                 logger.info("[%s] Opened new page with stealth features", provider)
@@ -197,6 +290,7 @@ class BrowserManager:
                         context = await self.session_manager.get_context(self.browser, provider)
                         self.contexts[provider] = context
                     page = await context.new_page()
+                    await page.bring_to_front()
                     await apply_stealth(page)
                     self.pages[provider] = page
                     logger.info("[%s] Opened new page after re-initialization retry", provider)
@@ -207,6 +301,10 @@ class BrowserManager:
 
     async def login(self, provider: str) -> bool:
         """Launch the visible manual login flow for a provider."""
+        if self.playwright is None:
+            from playwright.async_api import async_playwright
+            self.playwright = await async_playwright().start()
+
         if self.browser is None or not self.browser.is_connected:
             await self.stop()
             await self.start()
@@ -215,10 +313,9 @@ class BrowserManager:
         if not adapter:
             raise ValueError(f"Unknown provider: {provider}")
 
-        # Execute login in a visible, separate browser context
+        logger.info("[%s] Launching manual login in the main browser...", provider)
         success = await self.session_manager.launch_login(self.browser, provider, adapter)
 
-        # If successful, recreate this provider's context so it loads the new cookies
         if success and provider in self.contexts:
             try:
                 if provider in self.pages and not self.pages[provider].is_closed():
@@ -281,6 +378,7 @@ class BrowserManager:
         timeout: float = 120.0,
         new_conversation: bool = False,
         file_paths: list[str] | None = None,
+        session_id_or_name: str | None = None,
     ) -> BrowserQueryResult:
         """Send a prompt to the specified provider (or 'auto') and return the response."""
         if provider == "auto":
@@ -307,6 +405,43 @@ class BrowserManager:
                 error=f"Provider {target_provider} is cooling down. {remaining:.0f}s remaining.",
             )
 
+        # Parse session URL or registry name if present
+        import re
+        target_url = None
+        remaining_prompt = prompt
+
+        if session_id_or_name:
+            reg_entry = self.session_registry.find_session(target_provider, session_id_or_name)
+            if reg_entry:
+                target_url = reg_entry["url"]
+            else:
+                if re.match(r"^\s*https?://\S+", session_id_or_name):
+                    target_url = session_id_or_name.strip()
+                else:
+                    return BrowserQueryResult(
+                        provider=target_provider,
+                        response="",
+                        success=False,
+                        error=f"Session '{session_id_or_name}' not found in registry.",
+                    )
+        else:
+            url_match = re.match(r"^\s*(https?://\S+)(.*)", prompt, re.DOTALL)
+            if url_match:
+                url = url_match.group(1).strip()
+                rem = url_match.group(2).strip()
+                
+                is_valid_url = False
+                if target_provider == "claude" and "claude.ai" in url:
+                    is_valid_url = True
+                elif target_provider == "chatgpt" and ("chatgpt.com" in url or "chat.openai.com" in url):
+                    is_valid_url = True
+                elif target_provider == "gemini" and "gemini.google.com" in url:
+                    is_valid_url = True
+                    
+                if is_valid_url:
+                    target_url = url
+                    remaining_prompt = rem
+
         # Acquire lock to serialize queries for this provider
         async with self.locks[target_provider]:
             logger.info("[%s] Processing query (new_conversation=%s)", target_provider, new_conversation)
@@ -314,6 +449,27 @@ class BrowserManager:
 
             for attempt in range(1, self.config.max_retries + 2):
                 try:
+                    # If target URL is specified, navigate to it first
+                    if target_url:
+                        logger.info("[%s] Navigating to session URL: %s", target_provider, target_url)
+                        if page.url != target_url:
+                            await page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+                            await asyncio.sleep(2.0)
+                        
+                        if not remaining_prompt:
+                            # Verify auth and return
+                            is_auth = await adapter.is_authenticated(page)
+                            if not is_auth:
+                                is_auth = await self.session_manager.verify_session(page, adapter)
+                                if not is_auth:
+                                    raise SessionExpiredError(f"[{target_provider}] Session has expired. Login required.")
+                            return BrowserQueryResult(
+                                provider=target_provider,
+                                response=f"Switched active chat session to: <{target_url}>",
+                                success=True,
+                                conversation_url=target_url,
+                            )
+
                     # 1. Verify we are authenticated before sending
                     is_auth = await adapter.is_authenticated(page)
                     if not is_auth:
@@ -322,13 +478,13 @@ class BrowserManager:
                         if not is_auth:
                             raise SessionExpiredError(f"[{target_provider}] Session has expired. Login required.")
 
-                    # 2. Reset or navigate if new conversation requested
-                    if new_conversation or page.url == "about:blank":
+                    # 2. Reset or navigate if new conversation requested and no specific target_url was specified
+                    if not target_url and (new_conversation or page.url == "about:blank"):
                         await adapter.new_conversation(page)
                         await asyncio.sleep(1.0)
 
                     # 3. Send prompt
-                    await adapter.send_prompt(page, prompt, file_paths=file_paths)
+                    await adapter.send_prompt(page, remaining_prompt, file_paths=file_paths)
 
                     # 4. Wait for and extract response
                     response_text = await adapter.wait_for_response(page, timeout=timeout)
@@ -339,6 +495,8 @@ class BrowserManager:
                         last_container = None
                         selectors = adapter.get_selectors().get("response_container", [])
                         for sel in selectors:
+                            if "streaming" in sel:
+                                continue
                             loc = page.locator(sel)
                             if await loc.count() > 0:
                                 last_container = loc.last
@@ -354,6 +512,14 @@ class BrowserManager:
                                 title = (await el.get_attribute("title") or "").lower()
                                 aria_label = (await el.get_attribute("aria-label") or "").lower()
                                 cls = (await el.get_attribute("class") or "").lower()
+                                
+                                # Skip overlay elements and wrapper cards
+                                if "absolute" in cls or "inset-0" in cls:
+                                    continue
+                                
+                                # Skip status logs and code execution expand buttons
+                                if any(word in text for word in ["viewed", "presented", "ran commands", "created a file", "show code"]):
+                                    continue
                                 
                                 is_dl = (
                                     "download" in text
@@ -375,7 +541,7 @@ class BrowserManager:
                                 
                                 logger.info("[%s] Found download element: %s. Clicking to download...", target_provider, html[:100])
                                 try:
-                                    async with page.expect_download(timeout=10000) as download_info:
+                                    async with page.expect_download(timeout=30000) as download_info:
                                         await el.click()
                                     download = await download_info.value
                                     
@@ -404,11 +570,35 @@ class BrowserManager:
                     # Refresh exported state upon successful interaction
                     await self.session_manager.export_session(page.context, target_provider)
 
+                    conv_url = page.url
+                    session_title = ""
+                    try:
+                        session_title = await page.title()
+                        if target_provider == "claude" and " | Claude" in session_title:
+                            session_title = session_title.replace(" | Claude", "").strip()
+                        elif target_provider == "chatgpt" and "ChatGPT - " in session_title:
+                            session_title = session_title.replace("ChatGPT - ", "").strip()
+                        elif target_provider == "gemini" and "Gemini - " in session_title:
+                            session_title = session_title.replace("Gemini - ", "").strip()
+                        if session_title.lower() in ("claude", "chatgpt", "gemini", "gemini - google", "google gemini", "new chat"):
+                            session_title = ""
+                    except Exception:
+                        pass
+
+                    if conv_url and conv_url != "about:blank" and ("/chat" in conv_url or "/c/" in conv_url):
+                        reg_entry = self.session_registry.add_session(target_provider, conv_url, session_title)
+                        session_info = f"\n\n*Session: {reg_entry['title']} (ID: {reg_entry['id']}) — <{conv_url}>*"
+                    else:
+                        session_info = f"\n\n*Session URL: <{conv_url}>*"
+
+                    response_text_with_url = response_text + session_info
+
                     return BrowserQueryResult(
                         provider=target_provider,
-                        response=response_text,
+                        response=response_text_with_url,
                         success=True,
                         file_paths=file_paths,
+                        conversation_url=conv_url,
                     )
 
                 except Exception as e:
@@ -454,3 +644,74 @@ class BrowserManager:
                     except Exception as reload_err:
                         logger.error("[%s] Failed to recreate page for retry: %s", target_provider, reload_err)
                     await asyncio.sleep(2.0)
+
+    async def get_history(
+        self,
+        provider: str,
+        session_id_or_name: str,
+    ) -> BrowserQueryResult:
+        """Navigate to a session and extract its full conversation history."""
+        adapter = self.adapters.get(provider)
+        if not adapter:
+            return BrowserQueryResult(
+                provider=provider,
+                response="",
+                success=False,
+                error=f"Unknown provider: {provider}",
+            )
+
+        reg_entry = self.session_registry.find_session(provider, session_id_or_name)
+        if not reg_entry:
+            import re
+            if re.match(r"^\s*https?://\S+", session_id_or_name):
+                target_url = session_id_or_name.strip()
+            else:
+                return BrowserQueryResult(
+                    provider=provider,
+                    response="",
+                    success=False,
+                    error=f"Session '{session_id_or_name}' not found in registry.",
+                )
+        else:
+            target_url = reg_entry["url"]
+
+        async with self.locks[provider]:
+            logger.info("[%s] Fetching history for session: %s", provider, target_url)
+            page = await self.get_page(provider)
+            try:
+                if page.url != target_url:
+                    await page.goto(target_url, wait_until="domcontentloaded", timeout=30000)
+                    await asyncio.sleep(2.0)
+
+                # Verify authentication
+                is_auth = await adapter.is_authenticated(page)
+                if not is_auth:
+                    is_auth = await self.session_manager.verify_session(page, adapter)
+                    if not is_auth:
+                        raise SessionExpiredError(f"[{provider}] Session has expired. Login required.")
+
+                history_items = await adapter.extract_history(page)
+                
+                # Format into a clean transcript
+                lines = []
+                for item in history_items:
+                    role_label = "**User**" if item["role"] == "user" else f"**{provider.upper()}**"
+                    lines.append(f"{role_label}:\n{item['content']}\n")
+                transcript = "\n".join(lines)
+
+                return BrowserQueryResult(
+                    provider=provider,
+                    response=transcript,
+                    success=True,
+                    conversation_url=target_url,
+                )
+
+            except Exception as e:
+                classified_error = await ErrorClassifier.classify(page, e, provider)
+                return BrowserQueryResult(
+                    provider=provider,
+                    response="",
+                    success=False,
+                    error=str(classified_error),
+                )
+
