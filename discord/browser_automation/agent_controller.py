@@ -109,7 +109,7 @@ class ToolDefinition:
 @dataclass
 class BrowseDecision:
     """Structured routing decision from the browse-mode router."""
-    mode: Literal["answer", "search", "extract", "browse"]
+    mode: Literal["answer", "search", "extract", "browse", "workflow"]
     confidence: float
     reason: str
 
@@ -572,9 +572,11 @@ async def _browse_decision(
         '- "search": needs current information a search engine can find (news, prices, recent events)\n'
         '- "extract": user provided a URL and just wants its content extracted\n'
         '- "browse": needs interactive browser (login, forms, multi-page navigation)\n'
+        '- "workflow": needs MULTIPLE dependent capabilities — e.g. search THEN extract a result THEN analyze, or compare across sources, or research then summarize. Only use this if no single mode would suffice.\n'
         '- "answer": assistant can answer from its training data without live web access\n\n'
+        'Important: if a single capability (search/extract/browse) can complete the request, use that mode instead of "workflow".\n\n'
         'Response format:\n'
-        '{"mode": "search|extract|browse|answer", "confidence": 0.0-1.0, "reason": "short explanation"}\n\n'
+        '{"mode": "search|extract|browse|workflow|answer", "confidence": 0.0-1.0, "reason": "short explanation"}\n\n'
         f"User message: {user_message}"
     )
 
@@ -606,7 +608,7 @@ async def _browse_decision(
                 if json_match:
                     parsed = json.loads(json_match.group())
                     mode = parsed.get("mode", "answer")
-                    if mode not in ("answer", "search", "extract", "browse"):
+                    if mode not in ("answer", "search", "extract", "browse", "workflow"):
                         mode = "answer"
                     return BrowseDecision(
                         mode=mode,

@@ -40,6 +40,14 @@ class TaskExecutor:
 
         decision = await _browse_decision(prompt, self.browser_mgr, self.model_name)
 
+        # "workflow" mode means multi-step agent-loop needed — pass through
+        if decision.mode == "workflow":
+            logger.info(
+                "TaskExecutor mode=workflow confidence=%.2f reason=%s",
+                decision.confidence, decision.reason,
+            )
+            return "workflow", ""
+
         handler_map = {
             "search": self.search,
             "extract": self.extract,

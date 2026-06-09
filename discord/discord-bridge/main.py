@@ -2497,22 +2497,24 @@ async def on_message(message):
     if not prompt:
         return
 
-    # ── Browse-mode decision (agent-loop first, TaskExecutor fallback) ──
+    # ── Browse-mode decision ──────────────────────────────────
     if browser_mgr and getattr(browser_mgr.config, "agent_browse_mode_enabled", True):
         if not message.content.startswith("/"):
             try:
-                wf_executor = WorkflowExecutor(browser_mgr, model_name=MODEL_NAME)
-                result = await wf_executor.execute(prompt)
-                if result:
-                    log(f"Agent workflow completed for: {prompt[:60]}")
-                    await message.channel.send(result)
-                    return
-            except Exception as wf_err:
-                log(f"Agent workflow failed, falling back to TaskExecutor: {wf_err}")
-
-            try:
                 executor = TaskExecutor(browser_mgr, model_name=MODEL_NAME)
                 mode, result = await executor.execute(prompt)
+
+                if mode == "workflow":
+                    try:
+                        log(f"Workflow triggered for: {prompt[:60]}")
+                        wf_executor = WorkflowExecutor(browser_mgr, model_name=MODEL_NAME)
+                        result = await wf_executor.execute(prompt)
+                        if result:
+                            await message.channel.send(result)
+                            return
+                    except Exception as wf_err:
+                        log(f"Workflow failed, falling back: {wf_err}")
+
                 if mode == "search":
                     if result:
                         log(f"Search triggered for: {prompt[:60]}")
