@@ -470,6 +470,7 @@ async def auto_browse_decision(
     model_name: str | None = None,
 ) -> bool:
     """Ask OpenCode whether this user message needs web browsing.
+    Uses the same subprocess+polll pattern as call_llm() Path C.
     Returns True if browsing is needed, False otherwise.
     NEVER raises — returns False (no browse) on any failure."""
     if not user_message or not user_message.strip():
@@ -497,8 +498,12 @@ async def auto_browse_decision(
         active_model = model_name or getattr(cfg, "agent_auto_browse_model", "") or \
                        getattr(cfg, "agent_opencode_model", "") or "opencode/big-pickle"
         server_pass = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
+        opencode_exe = os.environ.get(
+            "OPENCODE_EXE",
+            r"C:\Users\admin\AppData\Roaming\npm\node_modules\opencode-ai\node_modules\opencode-windows-x64\bin\opencode.exe",
+        )
 
-        # Create session
+        # Create session via REST
         session_payload = json.dumps({"model": active_model}).encode("utf-8")
         session_req = urllib.request.Request(
             f"{opencode_url}/session",
@@ -515,24 +520,32 @@ async def auto_browse_decision(
         if not session_id:
             return False
 
-        # Send decision prompt
-        msg_payload = json.dumps({
-            "role": "user",
-            "parts": [{"type": "text", "text": decision_prompt}],
-        }).encode("utf-8")
-        msg_req = urllib.request.Request(
-            f"{opencode_url}/session/{session_id}/message",
-            data=msg_payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        # Dispatch via opencode.exe run subprocess
+        proc_args = [
+            opencode_exe, "run", decision_prompt,
+            "--model", active_model,
+            "--session", session_id,
+            "--attach", opencode_url,
+        ]
         if server_pass:
-            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
-            msg_req.add_header("Authorization", f"Basic {auth_bytes}")
-        with urllib.request.urlopen(msg_req, timeout=15) as resp:
-            resp.read()
+            proc_args += ["--password", server_pass]
+        env = os.environ.copy()
+        if server_pass:
+            env.pop("OPENCODE_SERVER_PASSWORD", None)
+        proc = await asyncio.create_subprocess_exec(
+            *proc_args, env=env,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+        try:
+            _, _ = await asyncio.wait_for(proc.communicate(), timeout=30)
+        except asyncio.TimeoutError:
+            try: proc.kill()
+            except Exception: pass
+            return False
+        if proc.returncode != 0:
+            return False
 
-        # Poll for decision
+        # Poll for response
         get_req = urllib.request.Request(
             f"{opencode_url}/session/{session_id}/message",
             method="GET",
@@ -599,12 +612,18 @@ async def call_llm(
     raw = None
 
     # ── PATH C: OpenCode server (PRIMARY) ─────────────────────────────
+    # Uses the same pattern as main.py _process_prompt: create session via
+    # REST, dispatch via opencode.exe run subprocess, then poll REST for response.
     opencode_url = getattr(cfg, "agent_opencode_url", "http://localhost:4099")
     try:
         active_model = model_name or getattr(cfg, "agent_opencode_model", "") or "opencode/big-pickle"
         server_pass = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
+        opencode_exe = os.environ.get(
+            "OPENCODE_EXE",
+            r"C:\Users\admin\AppData\Roaming\npm\node_modules\opencode-ai\node_modules\opencode-windows-x64\bin\opencode.exe",
+        )
 
-        # Create session via REST
+        # Step C1: Create session via REST
         session_payload = json.dumps({"model": active_model}).encode("utf-8")
         session_req = urllib.request.Request(
             f"{opencode_url}/session",
@@ -621,24 +640,70 @@ async def call_llm(
         if not session_id:
             raise RuntimeError(f"OpenCode /session returned no id: {session_data}")
 
-        # Send prompt via REST
-        msg_payload = json.dumps({
-            "role": "user",
-            "parts": [{"type": "text", "text": combined}],
-        }).encode("utf-8")
-        msg_req = urllib.request.Request(
-            f"{opencode_url}/session/{session_id}/message",
-            data=msg_payload,
-            headers={"Content-Type": "application/json"},
-            method="POST",
-        )
+        # Step C2: Dispatch via opencode.exe run subprocess
+        import asyncio as _asyncio
+        proc_args = [
+            opencode_exe, "run", combined,
+            "--model", active_model,
+            "--session", session_id,
+            "--attach", opencode_url,
+        ]
         if server_pass:
-            auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
-            msg_req.add_header("Authorization", f"Basic {auth_bytes}")
-        with urllib.request.urlopen(msg_req, timeout=30) as resp:
-            resp.read()
+            proc_args += ["--password", server_pass]
 
-        # Poll for response
+        env = os.environ.copy()
+        if server_pass:
+            env.pop("OPENCODE_SERVER_PASSWORD", None)
+
+        proc = await _asyncio.create_subprocess_exec(
+            *proc_args,
+            env=env,
+            stdout=_asyncio.subprocess.PIPE,
+            stderr=_asyncio.subprocess.PIPE,
+        )
+
+        try:
+            if cancel_token:
+                async def _wait_proc():
+                    return await proc.communicate()
+                async def _wait_cancel():
+                    await cancel_token.wait()
+                    return None, None
+                done_tasks, pending_tasks = await _asyncio.wait(
+                    [_asyncio.create_task(_wait_proc()),
+                     _asyncio.create_task(_wait_cancel())],
+                    timeout=60,
+                    return_when=_asyncio.FIRST_COMPLETED,
+                )
+                for t in pending_tasks:
+                    t.cancel()
+                    try: await t
+                    except _asyncio.CancelledError: pass
+                if cancel_token.is_set():
+                    try: proc.kill()
+                    except Exception: pass
+                    return {"tool": "done", "params": {
+                        "result": "Cancelled by operator.", "confidence": "low"}}
+                stdout, stderr = None, None
+                for task in done_tasks:
+                    result = task.result()
+                    if result is not None:
+                        stdout, stderr = result
+                        break
+                if stdout is None:
+                    raise _asyncio.TimeoutError()
+            else:
+                stdout, stderr = await _asyncio.wait_for(proc.communicate(), timeout=60)
+        except _asyncio.TimeoutError:
+            try: proc.kill()
+            except Exception: pass
+            raise RuntimeError("OpenCode subprocess timed out after 60s")
+
+        if proc.returncode != 0:
+            err_text = stderr.decode("utf-8", errors="replace").strip()[:200] if stderr else ""
+            raise RuntimeError(f"OpenCode subprocess exited {proc.returncode}: {err_text}")
+
+        # Step C3: Poll GET /session/{id}/message for response
         get_req = urllib.request.Request(
             f"{opencode_url}/session/{session_id}/message",
             method="GET",
@@ -647,10 +712,13 @@ async def call_llm(
             auth_bytes = base64.b64encode(f"opencode:{server_pass}".encode()).decode()
             get_req.add_header("Authorization", f"Basic {auth_bytes}")
 
-        for poll_attempt in range(1, 31):
-            await asyncio.sleep(2)
+        MAX_AGENT_POLLS = 30
+        AGENT_POLL_INTERVAL = 2.0
+        for poll_attempt in range(1, MAX_AGENT_POLLS + 1):
+            await asyncio.sleep(AGENT_POLL_INTERVAL)
             if cancel_token and cancel_token.is_set():
-                return {"tool": "done", "params": {"result": "Cancelled by operator.", "confidence": "low"}}
+                return {"tool": "done", "params": {
+                    "result": "Cancelled by operator.", "confidence": "low"}}
             with urllib.request.urlopen(get_req, timeout=5) as resp:
                 msgs = json.loads(resp.read())
             last_text = ""
@@ -666,10 +734,10 @@ async def call_llm(
                         finished = True
             if last_text and finished:
                 raw = last_text
-                logger.debug("OpenCode agent decision received after %ds", poll_attempt * 2)
+                logger.debug("OpenCode agent decision received after %ds", poll_attempt * AGENT_POLL_INTERVAL)
                 break
-            if poll_attempt == 30:
-                raise RuntimeError("OpenCode polling timed out after 60s")
+            if poll_attempt == MAX_AGENT_POLLS:
+                raise RuntimeError(f"OpenCode polling timed out after {MAX_AGENT_POLLS * AGENT_POLL_INTERVAL}s")
     except Exception as path_c_err:
         logger.warning("Path C (OpenCode) failed: %s. Trying Path A.", path_c_err)
         raw = None
