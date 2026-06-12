@@ -2753,6 +2753,8 @@ async def watch_hermes_prompts():
         await asyncio.sleep(3)
 
 
+background_tasks = set()
+
 # Start the Hermes prompt watcher after the client is ready
 @client.event
 async def on_ready():
@@ -2783,7 +2785,9 @@ async def on_ready():
     except Exception as e:
         log(f"Slash sync error: {e}")
     # Start the Hermes watcher task (runs in background listening for file prompts)
-    client.loop.create_task(watch_hermes_prompts())
+    t1 = client.loop.create_task(watch_hermes_prompts())
+    background_tasks.add(t1)
+    t1.add_done_callback(background_tasks.discard)
     log(f"Hermes prompt watcher started")
 
     # Start BrowserManager in background
@@ -2797,9 +2801,20 @@ async def on_ready():
             try:
                 await browser_mgr.start()
                 log("BrowserManager started successfully (Playwright online)")
+                # Start the Web UI server in background sharing this browser_mgr instance
+                try:
+                    from browser_automation.webui.webui_server import start_webui_server
+                    t2 = client.loop.create_task(start_webui_server(browser_mgr))
+                    background_tasks.add(t2)
+                    t2.add_done_callback(background_tasks.discard)
+                    log("Web UI server task started on port 5000")
+                except Exception as webui_err:
+                    log(f"Failed to start Web UI server: {webui_err}")
             except Exception as e:
                 log(f"Failed to start BrowserManager in task: {e}")
-        client.loop.create_task(start_mgr())
+        t3 = client.loop.create_task(start_mgr())
+        background_tasks.add(t3)
+        t3.add_done_callback(background_tasks.discard)
     except Exception as err:
         log(f"Failed to initialize BrowserManager: {err}")
 

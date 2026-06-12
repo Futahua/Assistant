@@ -2,3 +2,4 @@ discord.py>=2.0.0
 python-dotenv>=1.0,<2
 playwright>=1.42.0
 aiofiles>=24.1.0
+websockets>=12.0

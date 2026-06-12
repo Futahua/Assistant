@@ -96,6 +96,12 @@ Bridge has several routes:
 - `/bridge-model` changes the OpenCode model and persists it in `.active_model.json`.
 - Antigravity commands write relay files and wait for `desktop_action_layer.py`.
 - `.hermes_prompt` is polled every 3 seconds so Hermes can drop prompts into the Bridge.
+- **Web UI Server**: Runs an HTTP server on port 5000 and a WebSocket server on port 5001. Provides a dashboard for submitting queries with a **Research Mode** toggle:
+  - **Research Mode ON**: Runs the full multi-cycle `AgentRuntime.run()` engine (planning, tool execution, and reflection).
+  - **Research Mode OFF**: Short-circuits the runtime execution loop:
+    - Trivial inputs (like `hi`, `ok`, `thanks`, `help`) are detected via regex and answered directly inside the runtime in under 1ms.
+    - Complex task inputs run the local planning phase exactly once to launch the browser action (e.g. `BROWSE`) and immediately exit to synthesize the response, bypassing reflection.
+
 
 OpenCode flow:
 

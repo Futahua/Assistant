@@ -131,6 +131,23 @@ class BrowserConfig:
     agent_extract_max_chars: int = 5000
     """Max characters for extract tier output. AGENT_EXTRACT_MAX_CHARS"""
 
+    # ── Research Engine Budget ────────────────────────────────────────
+    research_max_steps: int = 15
+    """Max tool execution steps per research workflow. RESEARCH_MAX_STEPS"""
+
+    research_max_runtime: float = 300.0
+    """Max wall-clock seconds per research workflow. RESEARCH_MAX_RUNTIME"""
+
+    research_max_llm_calls: int = 30
+    """Max total LLM calls (propose + reflect + synthesize) per workflow.
+    RESEARCH_MAX_LLM_CALLS"""
+
+    research_event_log: Path = field(
+        default_factory=lambda: _SCRIPT_DIR / "sessions" / "workflow_events.jsonl",
+    )
+    """JSONL event log path for research workflow observability.
+    RESEARCH_EVENT_LOG"""
+
     # ------------------------------------------------------------------
     # Construction helpers
     # ------------------------------------------------------------------
@@ -215,6 +232,10 @@ class BrowserConfig:
             agent_search_cse_id=os.environ.get("AGENT_SEARCH_CSE_ID", cls.agent_search_cse_id),
             agent_search_max_results=_int("AGENT_SEARCH_MAX_RESULTS", cls.agent_search_max_results),
             agent_extract_max_chars=_int("AGENT_EXTRACT_MAX_CHARS", cls.agent_extract_max_chars),
+            research_max_steps=_int("RESEARCH_MAX_STEPS", cls.research_max_steps),
+            research_max_runtime=_float("RESEARCH_MAX_RUNTIME", cls.research_max_runtime),
+            research_max_llm_calls=_int("RESEARCH_MAX_LLM_CALLS", cls.research_max_llm_calls),
+            research_event_log=_path("RESEARCH_EVENT_LOG", _SCRIPT_DIR / "sessions" / "workflow_events.jsonl"),
         )
 
         logger.debug("Loaded BrowserConfig from environment: %s", config)

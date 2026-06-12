@@ -186,62 +186,49 @@ class BrowserManager:
         logger.info("BrowserManager initialized successfully")
 
     async def start(self) -> None:
-        """Launch the Playwright browser process or connect to a shared one via CDP."""
-        if self.browser is not None:
+        """Launch the Playwright contexts with persistent user data directories."""
+        if self.playwright is not None:
             logger.warning("BrowserManager is already running")
             return
 
-        # Stale Chromium cleanup: kill any process holding port 9223
-        try:
-            ps_result = subprocess.run(
-                [
-                    "powershell", "-NoProfile", "-Command",
-                    "(Get-NetTCPConnection -LocalPort 9223 -State Listen "
-                    "-ErrorAction SilentlyContinue).OwningProcess",
-                ],
-                capture_output=True, text=True, timeout=5,
-            )
-            pid_str = ps_result.stdout.strip()
-            if pid_str and pid_str.isdigit():
-                subprocess.run(
-                    ["taskkill", "/F", "/PID", pid_str],
-                    capture_output=True, timeout=5,
+        # Clean up ports 9224 to 9229 to avoid conflicts with active Chromium instances
+        import subprocess
+        for port in [9224, 9225, 9226, 9227, 9228, 9229]:
+            try:
+                ps_result = subprocess.run(
+                    [
+                        "powershell", "-NoProfile", "-Command",
+                        f"(Get-NetTCPConnection -LocalPort {port} -State Listen "
+                        "-ErrorAction SilentlyContinue).OwningProcess",
+                    ],
+                    capture_output=True, text=True, timeout=2,
                 )
-                logger.info("Killed stale Chromium PID %s on port 9223", pid_str)
-                await asyncio.sleep(1.5)
-        except Exception as cleanup_err:
-            logger.warning("Stale Chromium cleanup failed (non-fatal): %s", cleanup_err)
+                pid_str = ps_result.stdout.strip()
+                if pid_str and pid_str.isdigit():
+                    subprocess.run(
+                        ["taskkill", "/F", "/PID", pid_str],
+                        capture_output=True, timeout=2,
+                    )
+                    logger.info("Killed stale Chromium PID %s on port %s", pid_str, port)
+            except Exception:
+                pass
 
-        logger.info("Starting BrowserManager (headless=%s) ...", self.config.headless)
+        logger.info("Starting BrowserManager (persistent contexts) ...")
         self.playwright = await async_playwright().start()
-
-        # Always launch a fresh Chromium instance (skip CDP reuse) to ensure visible window
-        logger.info("Launching fresh Chromium instance (headless=%s) ...", self.config.headless)
-        launch_args = list(STEALTH_ARGS)
-        if not any(arg.startswith("--remote-debugging-port") for arg in launch_args):
-            launch_args.append("--remote-debugging-port=9223")
-
-        self.browser = await self.playwright.chromium.launch(
-            headless=self.config.headless,
-            slow_mo=self.config.slow_mo,
-            args=launch_args,
-            ignore_default_args=["--no-startup-window"],
-        )
-        self._is_cdp_client = False
 
         # Pre-initialize contexts for each provider
         for provider in self.adapters:
             try:
-                context = await self.session_manager.get_context(self.browser, provider)
+                context = await self.session_manager.get_context(self.playwright, provider)
                 self.contexts[provider] = context
-                logger.info("[%s] Browser context created", provider)
+                logger.info("[%s] Persistent browser context created", provider)
             except Exception as e:
-                logger.exception("[%s] Failed to create context, continuing: %s", provider, e)
+                logger.exception("[%s] Failed to create persistent context: %s", provider, e)
 
         self._setup_signal_handlers()
 
     async def stop(self) -> None:
-        """Gracefully shut down all open pages, contexts, and clean up browser connections."""
+        """Gracefully shut down all open pages, contexts, and clean up Playwright."""
         logger.info("Stopping BrowserManager ...")
 
         # Close all pages
@@ -254,18 +241,7 @@ class BrowserManager:
                 pass
         self.pages.clear()
 
-        # Save provider context cookies before closing contexts
-        if getattr(self.config, "agent_save_cookies", True):
-            for provider, context in list(self.contexts.items()):
-                try:
-                    state_path = self.config.sessions_dir / f"{provider}_session.json"
-                    self.config.sessions_dir.mkdir(parents=True, exist_ok=True)
-                    await context.storage_state(path=str(state_path))
-                    logger.info("[%s] Session cookies saved to %s", provider, state_path)
-                except Exception as save_err:
-                    logger.warning("[%s] Failed to save session cookies: %s", provider, save_err)
-
-        # Close all contexts
+        # Close all contexts (automatic persistent save)
         for provider, context in list(self.contexts.items()):
             try:
                 await context.close()
@@ -289,18 +265,6 @@ class BrowserManager:
                 pass
         self._agent_context = None
 
-        # Close browser (only if we launched it ourselves)
-        if self.browser:
-            try:
-                if not getattr(self, "_is_cdp_client", False):
-                    await self.browser.close()
-                    logger.info("Browser closed")
-                else:
-                    logger.info("Disconnected from shared browser instance")
-            except Exception:
-                pass
-            self.browser = None
-
         # Stop Playwright
         if self.playwright:
             try:
@@ -312,13 +276,7 @@ class BrowserManager:
 
     async def get_page(self, provider: str) -> Page:
         """Get or create the active Page for a provider, applying stealth scripts."""
-        # 1. Recover from disconnected browser
-        if self.browser is not None and not self.browser.is_connected:
-            logger.warning("Browser connection lost. Re-initializing BrowserManager...")
-            await self.stop()
-            await self.start()
-
-        if self.browser is None:
+        if self.playwright is None:
             raise RuntimeError("BrowserManager has not been started. Call start() first.")
 
         # If page does not exist or is closed, create a new one
@@ -326,7 +284,7 @@ class BrowserManager:
             context = self.contexts.get(provider)
             if not context:
                 # Fallback context creation
-                context = await self.session_manager.get_context(self.browser, provider)
+                context = await self.session_manager.get_context(self.playwright, provider)
                 self.contexts[provider] = context
 
             try:
@@ -336,15 +294,15 @@ class BrowserManager:
                 self.pages[provider] = page
                 logger.info("[%s] Opened new page with stealth features", provider)
             except Exception as e:
-                # 2. Re-initialize and retry once on closed target/context/browser exceptions
+                # 2. Re-initialize and retry once on closed target/context exceptions
                 if "closed" in str(e).lower() or "target" in str(e).lower():
-                    logger.warning("Stale browser or context detected: %s. Re-initializing BrowserManager...", e)
+                    logger.warning("Stale context detected: %s. Re-initializing BrowserManager...", e)
                     await self.stop()
                     await self.start()
                     # Re-get the context and retry
                     context = self.contexts.get(provider)
                     if not context:
-                        context = await self.session_manager.get_context(self.browser, provider)
+                        context = await self.session_manager.get_context(self.playwright, provider)
                         self.contexts[provider] = context
                     page = await context.new_page()
                     await page.bring_to_front()
@@ -357,28 +315,12 @@ class BrowserManager:
         return self.pages[provider]
 
     async def save_agent_cookies(self) -> None:
-        """Save the current agent context cookies to disk for persistence across restarts."""
-        context = self._agent_context
-        if context is None:
-            return
-        try:
-            state_path = self.config.sessions_dir / "agent_session.json"
-            self.config.ensure_dirs()
-            await context.storage_state(path=str(state_path))
-            logger.info("Agent context cookies saved to %s", state_path)
-        except Exception as e:
-            logger.warning("Failed to save agent cookies: %s", e)
+        """No-op for backward compatibility. Cookies are saved automatically by persistent profiles."""
+        pass
 
     async def save_all_provider_cookies(self) -> None:
-        """Save cookies for all provider contexts to disk."""
-        for provider, context in self.contexts.items():
-            try:
-                state_path = self.config.sessions_dir / f"{provider}.json"
-                self.config.ensure_dirs()
-                await context.storage_state(path=str(state_path))
-                logger.debug("[%s] Provider cookies saved", provider)
-            except Exception as e:
-                logger.warning("[%s] Failed to save provider cookies: %s", provider, e)
+        """No-op for backward compatibility. Cookies are saved automatically by persistent profiles."""
+        pass
 
     async def get_agent_page(self, objective: str = "") -> Page:
         """Get or create an agent page, reusing an existing provider context
@@ -386,10 +328,9 @@ class BrowserManager:
 
         This avoids login walls: ChatGPT/Claude/Gemini/DeepSeek sessions are
         already authenticated in their dedicated contexts.  Unknown domains
-        get a clean incognito context (or a saved agent session if available).
+        get a clean persistent context.
         """
-        if self.browser is None or not self.browser.is_connected:
-            await self.stop()
+        if self.playwright is None:
             await self.start()
 
         # Map provider domains to their existing contexts
@@ -418,22 +359,17 @@ class BrowserManager:
             logger.info("Agent page created in %s context (reuse)", reuse_provider)
             return page
 
-        # Fall back to the dedicated incognito / saved-session agent context
+        # Fall back to the dedicated persistent agent context
         if self._agent_context is None:
-            storage_state_path = self.config.sessions_dir / "agent_session.json"
-            storage_kwargs = {}
-            if storage_state_path.exists():
-                storage_kwargs["storage_state"] = str(storage_state_path)
-                logger.info("Agent context: loading saved session from %s", storage_state_path)
-
-            self._agent_context = await self.browser.new_context(
-                user_agent=(
-                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                    "AppleWebKit/537.36 (KHTML, like Gecko) "
-                    "Chrome/124.0.0.0 Safari/537.36"
-                ),
+            user_data_dir = self.config.profiles_dir / "agent"
+            self.config.ensure_dirs()
+            user_data_dir.mkdir(parents=True, exist_ok=True)
+            self._agent_context = await self.playwright.chromium.launch_persistent_context(
+                user_data_dir=str(user_data_dir),
+                user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
                 viewport={"width": 1920, "height": 1080},
-                **storage_kwargs,
+                args=list(STEALTH_ARGS) + ["--remote-debugging-port=9228"],
+                ignore_default_args=["--no-startup-window"],
             )
 
         if self._agent_page is None or self._agent_page.is_closed():
@@ -441,14 +377,13 @@ class BrowserManager:
             from .stealth import apply_stealth
             await apply_stealth(self._agent_page)
             await self._agent_page.bring_to_front()
-            logger.info("Agent page created in incognito context")
+            logger.info("Agent page created in persistent context")
 
         return self._agent_page
 
     async def web_do_login(self, url: str) -> bool:
-        """Navigate agent page to url and wait for manual login, then save cookies."""
-        if self.browser is None or not self.browser.is_connected:
-            await self.stop()
+        """Navigate agent page to url and wait for manual login."""
+        if self.playwright is None:
             await self.start()
 
         page = await self.get_agent_page(url)
@@ -469,41 +404,25 @@ class BrowserManager:
             await asyncio.sleep(3)
             current = page.url
             if current != initial_url and "login" not in current.lower() and "signin" not in current.lower():
-                logger.info("web_do_login: login detected \u2014 URL changed to %s", current)
+                logger.info("web_do_login: login detected — URL changed to %s", current)
                 break
         else:
             logger.warning("web_do_login: timed out waiting for login")
             return False
 
-        try:
-            self.config.ensure_dirs()
-            storage_path = self.config.sessions_dir / "agent_session.json"
-            await self._agent_context.storage_state(path=str(storage_path))
-            logger.info("web_do_login: session saved to %s", storage_path)
+        if self._agent_page and not self._agent_page.is_closed():
+            await self._agent_page.close()
+        self._agent_page = None
+        await self._agent_context.close()
+        self._agent_context = None
 
-            if self._agent_page and not self._agent_page.is_closed():
-                await self._agent_page.close()
-            self._agent_page = None
-            await self._agent_context.close()
-            self._agent_context = None
-
-            return True
-        except Exception as e:
-            logger.error("web_do_login: failed to save session: %s", e)
-            return False
+        return True
 
     async def web_do_logout(self) -> bool:
-        """Delete saved agent session cookies and reset the agent context."""
-        storage_path = self.config.sessions_dir / "agent_session.json"
+        """Delete saved agent session and reset the agent context."""
+        import shutil
+        user_data_dir = self.config.profiles_dir / "agent"
         removed = False
-
-        try:
-            if storage_path.exists():
-                storage_path.unlink()
-                removed = True
-                logger.info("web_do_logout: deleted %s", storage_path)
-        except Exception as e:
-            logger.error("web_do_logout: failed to delete session file: %s", e)
 
         if self._agent_page and not self._agent_page.is_closed():
             try:
@@ -518,6 +437,14 @@ class BrowserManager:
             except Exception:
                 pass
         self._agent_context = None
+
+        try:
+            if user_data_dir.exists():
+                shutil.rmtree(str(user_data_dir))
+                removed = True
+                logger.info("web_do_logout: deleted persistent agent folder %s", user_data_dir)
+        except Exception as e:
+            logger.error("web_do_logout: failed to delete persistent folder: %s", e)
 
         return removed
 
@@ -568,34 +495,76 @@ class BrowserManager:
             from playwright.async_api import async_playwright
             self.playwright = await async_playwright().start()
 
-        if self.browser is None or not self.browser.is_connected:
-            await self.stop()
-            await self.start()
-
         adapter = self.adapters.get(provider)
         if not adapter:
             raise ValueError(f"Unknown provider: {provider}")
 
-        logger.info("[%s] Launching manual login in the main browser...", provider)
-        success = await self.session_manager.launch_login(self.browser, provider, adapter)
-
-        if success and provider in self.contexts:
+        # Close existing context for this provider if it exists
+        if provider in self.contexts:
             try:
                 if provider in self.pages and not self.pages[provider].is_closed():
                     await self.pages[provider].close()
                     del self.pages[provider]
                 await self.contexts[provider].close()
-                self.contexts[provider] = await self.session_manager.get_context(self.browser, provider)
-                logger.info("[%s] Recreated context after successful login", provider)
+                del self.contexts[provider]
+            except Exception:
+                pass
+
+        logger.info("[%s] Launching manual login in a visible window...", provider)
+        user_data_dir = self.config.profiles_dir / provider
+        user_data_dir.mkdir(parents=True, exist_ok=True)
+        
+        launch_args = list(STEALTH_ARGS)
+        ports = {"gemini": 9224, "claude": 9225, "chatgpt": 9226, "deepseek": 9227}
+        port = ports.get(provider, 9229)
+        launch_args.append(f"--remote-debugging-port={port}")
+        
+        context = await self.playwright.chromium.launch_persistent_context(
+            user_data_dir=str(user_data_dir),
+            headless=False, # visible!
+            slow_mo=self.config.slow_mo,
+            args=launch_args,
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            viewport={"width": 1920, "height": 1080},
+            ignore_default_args=["--no-startup-window"],
+        )
+        
+        page = await context.new_page()
+        await apply_stealth(page)
+        await page.bring_to_front()
+        
+        success = False
+        try:
+            await page.goto(adapter.url, wait_until="domcontentloaded", timeout=60000)
+            # Poll for successful authentication (up to 5 mins)
+            start_time = time.time()
+            while time.time() - start_time < 300:
+                if page.is_closed():
+                    break
+                if await adapter.is_authenticated(page):
+                    success = True
+                    logger.info("[%s] Manual login detected as SUCCESSFUL!", provider)
+                    await asyncio.sleep(2.0)
+                    break
+                await asyncio.sleep(2.0)
+        except Exception as e:
+            logger.error("[%s] Login helper failed: %s", provider, e)
+        finally:
+            await context.close()
+
+        # Recreate the normal context in default mode
+        if success:
+            try:
+                self.contexts[provider] = await self.session_manager.get_context(self.playwright, provider)
+                logger.info("[%s] Recreated context in default mode after successful login", provider)
             except Exception as e:
-                logger.error("[%s] Failed to refresh context after login: %s", provider, e)
+                logger.error("[%s] Failed to recreate context after login: %s", provider, e)
 
         return success
 
     async def verify_sessions(self) -> dict[str, str]:
         """Verify the health of all sessions and return status map."""
-        if self.browser is None or not self.browser.is_connected:
-            await self.stop()
+        if self.playwright is None:
             await self.start()
 
         status = {}

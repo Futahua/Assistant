@@ -8,12 +8,14 @@ import logging
 import time
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Page
     from .base_adapter import ChatAdapter
     from .config import BrowserConfig
+
+from .stealth import apply_stealth
 
 logger = logging.getLogger(__name__)
 
@@ -26,32 +28,32 @@ class SessionManager:
         self.health_file = config.sessions_dir.parent / "session_health.json"
         self.config.ensure_dirs()
 
-    async def get_context(self, browser: Browser, provider: str) -> BrowserContext:
-        """Create a new BrowserContext for a provider, loading saved session state if it exists.
+    async def get_context(self, playwright: Any, provider: str) -> BrowserContext:
+        """Create a new persistent BrowserContext for a provider."""
+        user_data_dir = self.config.profiles_dir / provider
+        self.config.ensure_dirs()
+        user_data_dir.mkdir(parents=True, exist_ok=True)
 
-        Also uses provider-specific profile directory if one exists.
-        """
-        session_file = self.config.sessions_dir / f"{provider}.json"
-        storage_state = None
-        if session_file.exists():
-            try:
-                # Validate JSON before loading it
-                with open(session_file, "r", encoding="utf-8") as f:
-                    json.load(f)
-                storage_state = str(session_file)
-                logger.info("[%s] Found saved session state: %s", provider, session_file)
-            except Exception as e:
-                logger.error("[%s] Saved session state JSON is invalid: %s. Ignoring.", provider, e)
-                try:
-                    session_file.unlink()
-                except Exception:
-                    pass
+        from .stealth import STEALTH_ARGS
+        launch_args = list(STEALTH_ARGS)
+        ports = {
+            "gemini": 9224,
+            "claude": 9225,
+            "chatgpt": 9226,
+            "deepseek": 9227,
+            "agent": 9228
+        }
+        port = ports.get(provider, 9229)
+        launch_args.append(f"--remote-debugging-port={port}")
 
-        # We create a new context with custom viewport, user-agent, and state
-        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
-        context = await browser.new_context(
-            storage_state=storage_state,
-            user_agent=user_agent,
+        context = await playwright.chromium.launch_persistent_context(
+            user_data_dir=str(user_data_dir),
+            headless=self.config.headless,
+            slow_mo=self.config.slow_mo,
+            args=launch_args,
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+            viewport={"width": 1920, "height": 1080},
+            ignore_default_args=["--no-startup-window"],
         )
         return context
 
@@ -115,6 +117,7 @@ class SessionManager:
             user_agent=user_agent,
         )
         page = await context.new_page()
+        await apply_stealth(page)
         await page.bring_to_front()
 
         try:

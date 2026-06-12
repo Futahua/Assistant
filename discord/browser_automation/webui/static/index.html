@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Research Assistant Dashboard</title>
+    <link rel="stylesheet" href="style.css?v=1.1.0">
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#121214">
+</head>
+<body>
+    <div class="app-container">
+        <!-- Sidebar (History & Sessions) -->
+        <aside class="sidebar collapsed" id="sidebar">
+            <div class="sidebar-header">
+                <h2>Research History</h2>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                    <button class="icon-btn new-chat-btn" id="new-chat-btn" aria-label="New chat" style="font-size: 1.2rem; cursor: pointer; background: none; border: none; color: var(--text-primary);">＋</button>
+                    <button class="icon-btn close-sidebar-btn" id="close-sidebar-btn" aria-label="Close sidebar">✕</button>
+                </div>
+            </div>
+            <div class="history-list" id="history-list">
+                <!-- History items populated dynamically -->
+            </div>
+        </aside>
+
+        <!-- Main Workspace (Split pane grid on PC) -->
+        <main class="main-workspace">
+            <!-- Top Navbar -->
+            <header class="navbar">
+                <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open history">☰</button>
+                <div class="nav-title">
+                    <h1>Research Assistant</h1>
+                    <span class="status-indicator offline" id="status-indicator">Offline</span>
+                </div>
+                <div class="nav-actions">
+                    <div class="toggle-container">
+                        <span class="toggle-label">Research Mode</span>
+                        <label class="switch">
+                            <input type="checkbox" id="research-toggle" checked>
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                    <button class="btn btn-danger hidden" id="stop-btn">✕ Stop Agent</button>
+                    <button class="icon-btn files-toggle-btn" id="files-toggle-btn" aria-label="Toggle explorer">📁</button>
+                </div>
+            </header>
+
+            <div class="workspace-content">
+                <!-- Chat Panel -->
+                <section class="panel chat-panel" id="chat-panel">
+                    <div class="messages-container" id="messages-container">
+                        <div class="message system-message">
+                            <div class="message-content">
+                                <p>Welcome to the Research Assistant. Query the agent stack below. Generates reports, downloads files, and analyzes financial markets.</p>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Scaffolding starter prompts -->
+                    <div class="scaffolding-chips" id="scaffolding-chips">
+                        <button class="chip" data-prompt="tìm tin tài chính Mỹ hôm nay, hỏi gemini phân tích thành file csv, trả lời bằng tiếng Việt">US Financial CSV (VN)</button>
+                        <button class="chip" data-prompt="search for today's AI news, extract the top result, and summarize it">Today's AI Summary</button>
+                        <button class="chip" data-prompt="hỏi gemini định nghĩa của kinh tế vĩ mô">Kinh Tế Vĩ Mô Definition</button>
+                    </div>
+
+                    <!-- Floating Chat Input -->
+                    <footer class="chat-input-container">
+                        <form class="chat-input-form" id="chat-input-form" autocomplete="off">
+                            <textarea class="chat-input" id="chat-input" placeholder="Ask the agent anything..." rows="1" required></textarea>
+                            <button class="send-btn" id="send-btn" type="submit" aria-label="Send query">➔</button>
+                        </form>
+                    </footer>
+                </section>
+
+                <!-- Operations Panel (Task board + File explorer) -->
+                <section class="panel ops-panel collapsed" id="ops-panel">
+                    <div class="panel-header">
+                        <h2>Agent Operations</h2>
+                        <button class="icon-btn close-ops-btn" id="close-ops-btn">✕</button>
+                    </div>
+                    
+                    <div class="ops-content">
+                        <!-- Task Board -->
+                        <div class="ops-section task-board-section">
+                            <h3>Task Board</h3>
+                            <div class="task-board" id="task-board">
+                                <!-- Step timing cards will render here -->
+                                <div class="empty-state">No active query running.</div>
+                            </div>
+                        </div>
+
+                        <!-- Collapsible Logs (Chain of Thought) -->
+                        <div class="ops-section logs-section">
+                            <details class="logs-details" id="logs-details">
+                                <summary>Chain of Thought (Reasoning Logs)</summary>
+                                <pre class="logs-console" id="logs-console">Console idle...</pre>
+                            </details>
+                        </div>
+
+                        <!-- Bounded Workspace File Explorer -->
+                        <div class="ops-section explorer-section">
+                            <h3>Workspace Files</h3>
+                            <div class="breadcrumbs" id="breadcrumbs">
+                                <span class="breadcrumb-item" data-path="">Workspace</span>
+                            </div>
+                            <div class="file-list-container">
+                                <ul class="file-list" id="file-list">
+                                    <!-- File list elements rendered here -->
+                                </ul>
+                            </div>
+                        </div>
+                    </div>
+                </section>
+            </div>
+        </main>
+    </div>
+
+    <!-- PWA Service Worker Registration -->
+    <script>
+        if ('serviceWorker' in navigator) {
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js')
+                    .then(reg => console.log('ServiceWorker registered'))
+                    .catch(err => console.log('ServiceWorker registration failed', err));
+            });
+        }
+    </script>
+    <script src="app.js?v=1.1.0"></script>
+</body>
+</html>

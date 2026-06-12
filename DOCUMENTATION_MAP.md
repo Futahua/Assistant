@@ -4,6 +4,15 @@ This is a master index of all documentation, manuals, setup instructions, and sp
 
 ---
 
+## 🗺️ 0. Current Master Roadmap
+
+*   **[docs/MASTER_ROADMAP.txt](file:///d:/LapSlop%20brotherhood/Programs/Assistant/docs/MASTER_ROADMAP.txt)** — **Master Roadmap (current)**. Covers both systems (Discord bridge bot + Hermes desktop app), architecture, build plans P0–P3, status, environment, and file index. Supersedes all other index docs.
+*   **[docs/revised_architecture_plan.txt](file:///d:/LapSlop%20brotherhood/Programs/Assistant/docs/revised_architecture_plan.txt)** — **Full architecture spec (current)**. Complete project record including all fixes, agent-loop engine, auditor feedback, Deep Research pivot, and 7-layer target architecture.
+*   **[docs/code_examples.txt](file:///d:/LapSlop%20brotherhood/Programs/Assistant/docs/code_examples.txt)** — Concrete Python patterns for P0 refactor (state machine, structured context, result ranker, events).
+*   **[docs/full_codebase.txt](file:///d:/LapSlop%20brotherhood/Programs/Assistant/docs/full_codebase.txt)** — Raw source dump of all modified/new files for auditing.
+
+---
+
 ## 📖 1. Core Manuals & Guides
 
 *   **[CURRENT-WORKFLOW.md](file:///d:/LapSlop%20brotherhood/Programs/Assistant/CURRENT-WORKFLOW.md)** — **Code-Verified Source of Truth**. Current runtime topology, command flows, browser automation providers, Antigravity desktop action layer, turn-state behavior, and known doc/code drift.

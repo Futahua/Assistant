@@ -232,3 +232,17 @@ Some WebUI scripts set:
 ```
 
 If Gateway/WebUI and Bridge/OpenClaw disagree about memory, this is the first thing to verify.
+
+## 7. Web UI Dashboard & Research Mode
+
+The Bridge service hosts a local Web UI dashboard for submitting tasks and visualizing the agent's progress in real-time.
+
+*   **URL**: `http://localhost:5000` (or `http://<lan-ip>:5000` on your local network/Tailscale)
+*   **WebSocket Port**: `5001` (used for real-time streaming)
+
+### Research Mode Toggle
+*   **Research Mode ON** (Default): The agent performs complete multi-step deep research, planning search queries, extracting web pages, reflecting on gathered evidence, and resolving conflicts before compiling a final answer.
+*   **Research Mode OFF**: Useful for quick questions or direct browser automation tasks.
+    *   **Simple Phrases**: Inputs like `hi`, `ok`, `thanks`, `help` bypass the planning engine and respond instantly in under 1 millisecond with direct synthesized responses.
+    *   **Browser Tasks**: Tasks like `go to github` run the planning phase exactly once, execute the browser action (e.g., BROWSE), and exit immediately, skipping further search or reflection cycles.
+
