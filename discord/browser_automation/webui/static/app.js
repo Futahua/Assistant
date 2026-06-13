@@ -61,6 +61,7 @@
         if (!select || select.dataset.zineMounted === '1') return;
         select.dataset.zineMounted = '1';
         const direction = select.getAttribute('data-zine-dropdown') || 'down';
+        const isChannelSelect = select.id === 'chat-channel-select';
 
         const wrap = document.createElement('div');
         wrap.className = 'zine-dropdown';
@@ -76,6 +77,14 @@
         if (select.getAttribute('aria-label')) {
             trigger.setAttribute('aria-label', select.getAttribute('aria-label'));
         }
+
+        let triggerAvatar = null;
+        if (isChannelSelect) {
+            triggerAvatar = document.createElement('div');
+            triggerAvatar.className = 'bot-avatar select-avatar';
+            trigger.appendChild(triggerAvatar);
+        }
+
         const label = document.createElement('span');
         label.className = 'zine-dropdown-label';
         const caret = document.createElement('span');
@@ -88,6 +97,9 @@
         function syncLabel() {
             const opt = select.options[select.selectedIndex];
             label.textContent = opt ? opt.textContent : '';
+            if (isChannelSelect && triggerAvatar && opt) {
+                renderAvatarInto(triggerAvatar, opt.value);
+            }
         }
         syncLabel();
 
@@ -102,7 +114,18 @@
                 item.type = 'button';
                 item.className = 'zine-dropdown-item' + (i === select.selectedIndex ? ' selected' : '');
                 item.setAttribute('role', 'option');
-                item.textContent = opt.textContent;
+                
+                if (isChannelSelect) {
+                    const itemAvatar = document.createElement('div');
+                    itemAvatar.className = 'bot-avatar select-avatar';
+                    renderAvatarInto(itemAvatar, opt.value);
+                    item.appendChild(itemAvatar);
+                }
+
+                const itemText = document.createElement('span');
+                itemText.textContent = opt.textContent;
+                item.appendChild(itemText);
+
                 if (opt.disabled) item.disabled = true;
                 item.addEventListener('click', (e) => {
                     e.stopPropagation();
@@ -849,7 +872,7 @@
         const msgDiv = document.createElement('div');
         msgDiv.className = 'message system-message';
         msgDiv.innerHTML = `
-            <div class="message-content" style="border: 1.5px dashed var(--border-color); padding: 10px; background: var(--bg-tertiary); font-family: var(--font-mono); font-size: 0.85rem; text-transform: uppercase; margin-bottom: 10px;">
+            <div class="message-content">
                 <p>${escapeHtml(text)}</p>
             </div>
         `;

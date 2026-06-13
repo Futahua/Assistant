@@ -506,6 +506,26 @@ body {
 .message.system-message {
   align-self: center;
   max-width: 90%;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.message.system-message .message-content {
+  border: 1.5px dashed var(--ink-black);
+  padding: 10px;
+  background-color: var(--card-bg);
+  color: var(--ink-black) !important;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  margin-bottom: 10px;
+  width: 100%;
+}
+
+.message.system-message .message-content p {
+  color: var(--ink-black) !important;
+  margin: 0;
 }
 
 /* User Bubble: Flat dusty rose block with solid black ink borders */
@@ -799,7 +819,7 @@ body.dark-mode .botanical-body-serif pre {
 .zine-dropdown-trigger {
   display: inline-flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   align-self: stretch;
   background-color: var(--label-bg);
@@ -833,10 +853,24 @@ body.dark-mode .botanical-body-serif pre {
   line-height: 1;
   transition: transform 0.12s ease;
   opacity: 0.8;
+  margin-left: auto; /* Push caret to the right */
 }
 
 .zine-dropdown-trigger.open .zine-dropdown-caret {
   transform: rotate(180deg);
+}
+
+/* Small PFP overrides inside select dropdowns */
+.bot-avatar.select-avatar {
+  width: 18px !important;
+  height: 18px !important;
+  border-width: 1px !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}
+
+.bot-avatar.select-avatar .bot-avatar-initial {
+  font-size: 9px !important;
 }
 
 /* Overlay menu — parchment card, thick soot border, offset stamp shadow */
