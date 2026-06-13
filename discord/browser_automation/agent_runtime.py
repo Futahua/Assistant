@@ -131,11 +131,20 @@ class AgentRuntime:
         budget: Budget | None = None,
         event_log_path: Path | str | None = None,
         research_mode: bool = True,
+        system_prompt: str | None = None,
+        hermes_ctx: str | None = None,
     ) -> None:
         self.browser_mgr = browser_mgr
         self.model_name = model_name
         self.research_mode = research_mode
         self.graph = ResearchGraph()
+
+        # Persona + system context, injected ONLY into downstream sub-queries
+        # (web-LLM calls and final synthesis) — never into the planner/search
+        # terms, which must stay clean of the 14k-char Hermes header. See
+        # the "Research Mode context leakage" fix.
+        self.system_prompt = (system_prompt or "").strip()
+        self.hermes_ctx = (hermes_ctx or "").strip()
 
         # Budget — use config values if available, otherwise defaults
         if budget:
@@ -181,6 +190,31 @@ class AgentRuntime:
                 await self.progress_callback(emoji, label)
         except Exception as e:
             logger.error("Failed calling progress callback: %s", e)
+
+    # ------------------------------------------------------------------
+    # Context injection (persona + Hermes system context)
+    # ------------------------------------------------------------------
+
+    def _context_preamble(self) -> str:
+        """Return the persona + Hermes-context header to prepend to downstream
+        sub-queries (web-LLM calls, final synthesis). Empty string if neither
+        is set. This is deliberately kept OUT of the planner/search loop so
+        intent planning and search terms stay clean of the system header."""
+        parts = []
+        if self.hermes_ctx:
+            parts.append(f"[Hermes System Context:\n{self.hermes_ctx}]")
+        if self.system_prompt:
+            parts.append(f"[System Identity: {self.system_prompt}]")
+        return "\n\n".join(parts)
+
+    def _with_context(self, query: str) -> str:
+        """Prepend the persona + Hermes-context preamble to a query so a
+        downstream LLM can answer local/system-specific questions and respond
+        in the active bot's persona."""
+        preamble = self._context_preamble()
+        if not preamble:
+            return query
+        return f"{preamble}\n\n{query}"
 
     # ------------------------------------------------------------------
     # Main execution loop
@@ -319,7 +353,7 @@ class AgentRuntime:
                         AgentIntent.FINISH,
                     )
                     answer = await self.brain.synthesize_answer(
-                        query=query,
+                        query=self._with_context(query),
                         evidence=self.graph.to_context(max_chars=12000),
                     )
                     self.budget.sync_llm_calls(self.brain, self.reflector)
@@ -373,7 +407,7 @@ class AgentRuntime:
                     AgentIntent.FINISH,
                 )
                 answer = await self.brain.synthesize_answer(
-                    query=query,
+                    query=self._with_context(query),
                     evidence=self.graph.to_context(max_chars=12000),
                 )
                 self.budget.sync_llm_calls(self.brain, self.reflector)
@@ -428,7 +462,7 @@ class AgentRuntime:
                     AgentIntent.FINISH,
                 )
                 answer = await self.brain.synthesize_answer(
-                    query=query,
+                    query=self._with_context(query),
                     evidence=self.graph.to_context(max_chars=12000),
                 )
                 self.budget.sync_llm_calls(self.brain, self.reflector)
@@ -549,6 +583,12 @@ class AgentRuntime:
         """Web LLM provider tool (Gemini, ChatGPT, Claude, DeepSeek)."""
         if not prompt:
             return "No prompt provided for web LLM."
+
+        # Inject persona + Hermes context so the web provider can answer
+        # local/system-specific questions and stay in the active bot's voice.
+        # The planner's search terms stay clean; only this outbound sub-query
+        # carries the system header.
+        prompt = self._with_context(prompt)
 
         # Determine target provider
         target = provider

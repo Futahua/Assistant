@@ -173,7 +173,18 @@ class ResearchBrain:
 
         On failure, returns the best raw evidence available.
         """
-        prompt = _SYNTHESIZE_PROMPT.format(query=query, evidence=evidence)
+        # NB: avoid str.format() — both `query` (which may carry the injected
+        # Hermes/persona context) and `evidence` (extracted web content) can
+        # contain literal { } braces that would make .format() raise. Use a
+        # single-pass regex substitution so substituted content is never
+        # re-scanned (chained .replace() would let a "{evidence}" literal inside
+        # the query collide with the second replacement).
+        _fields = {"{query}": query, "{evidence}": evidence}
+        prompt = _re.sub(
+            r"\{query\}|\{evidence\}",
+            lambda m: _fields[m.group(0)],
+            _SYNTHESIZE_PROMPT,
+        )
         raw = await self._call_llm(prompt)
         if raw:
             return raw.strip()
