@@ -1658,6 +1658,8 @@
         else if (data.type === 'screencast_started') setScreencastActive(true, data.provider, data.following);
         else if (data.type === 'screencast_stopped') setScreencastActive(false);
         else if (data.type === 'screencast_error') { setScreencastActive(false); setAutomationViewerStatus(data.message || 'Screencast error.', true); }
+        // ── Human-in-the-loop steering (Task 3) ─────────────────────────────
+        else if (data.type === 'user_action_result') handleUserActionResult(data);
     }
 
     function handleStateSync(state) {
@@ -2717,6 +2719,9 @@
             btn.textContent = active ? '⏹ STOP STREAM' : '▶ LIVE STREAM';
             btn.classList.toggle('streaming', active);
         }
+        // Mark the viewer steerable (crosshair cursor) only while streaming.
+        const viewer = document.querySelector('.automation-viewer');
+        if (viewer) viewer.classList.toggle('steerable', !!active);
         if (active) {
             const tag = screencastFollowing ? '⟳ FOLLOWING ' : 'LIVE ';
             setAutomationViewerStatus(`● ${tag}${(provider || '').toString().toUpperCase()}`, false);
@@ -2749,6 +2754,86 @@
         }
     }
 
+    // ── Human-in-the-loop steering (Task 3) ─────────────────────────────────
+    // Translate a click on the screencast <img> into a normalized (x_ratio,
+    // y_ratio) on the underlying page, accounting for object-fit:contain
+    // letterboxing, then send it for injection into the live Playwright page.
+    function handleViewerClick(evt) {
+        const img = document.getElementById('automation-viewer-img');
+        if (!img) return;
+        // Only steer while a live stream is painting the viewport; a stale still
+        // frame doesn't correspond to the current page state.
+        if (!screencastActive) {
+            setAutomationViewerStatus('Start the live stream to steer.', false);
+            return;
+        }
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+            setAutomationViewerStatus('WebSocket disconnected.', true);
+            return;
+        }
+        const natW = img.naturalWidth, natH = img.naturalHeight;
+        if (!natW || !natH) return;  // image not yet loaded
+
+        const rect = img.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+
+        // object-fit: contain — the bitmap is scaled uniformly to fit inside the
+        // layout box, leaving letterbox (top/bottom) or pillarbox (left/right)
+        // padding. Recover the rendered image rect inside the element box.
+        const scale = Math.min(rect.width / natW, rect.height / natH);
+        const renderedW = natW * scale;
+        const renderedH = natH * scale;
+        const padX = (rect.width - renderedW) / 2;
+        const padY = (rect.height - renderedH) / 2;
+
+        const localX = evt.clientX - rect.left - padX;
+        const localY = evt.clientY - rect.top - padY;
+
+        // Discard clicks that land in the letterbox/pillarbox padding.
+        if (localX < 0 || localY < 0 || localX > renderedW || localY > renderedH) {
+            setAutomationViewerStatus('Click landed outside the page frame.', false);
+            return;
+        }
+
+        const xRatio = Math.min(Math.max(localX / renderedW, 0), 1);
+        const yRatio = Math.min(Math.max(localY / renderedH, 0), 1);
+
+        socket.send(JSON.stringify({
+            type: 'user_action',
+            action: 'click',
+            x_ratio: xRatio,
+            y_ratio: yRatio,
+        }));
+        setAutomationViewerStatus(
+            `↳ CLICK ${(xRatio * 100).toFixed(1)}% / ${(yRatio * 100).toFixed(1)}%`, false);
+
+        // Brief visual ping at the click location for feedback.
+        showViewerClickPing(evt.clientX - rect.left, evt.clientY - rect.top);
+    }
+
+    // Transient ring where the user clicked, anchored inside the viewer frame.
+    function showViewerClickPing(x, y) {
+        const frame = document.querySelector('.automation-viewer-frame');
+        if (!frame) return;
+        const ping = document.createElement('span');
+        ping.className = 'viewer-click-ping';
+        ping.style.left = `${x}px`;
+        ping.style.top = `${y}px`;
+        frame.appendChild(ping);
+        // Self-remove after the CSS animation; guard if the node already left.
+        setTimeout(() => { if (ping.parentNode) ping.parentNode.removeChild(ping); }, 600);
+    }
+
+    function handleUserActionResult(data) {
+        if (data.ok) {
+            const tag = (data.provider || '').toString().toUpperCase();
+            setAutomationViewerStatus(
+                `✓ CLICK @ ${data.x}, ${data.y}${tag ? ` · ${tag}` : ''}`, false);
+        } else {
+            setAutomationViewerStatus(data.message || 'Click failed.', true);
+        }
+    }
+
     // Action triggers: restart a bot / capture a frame.
     function triggerBotRestart(bot) {
         if (!socket || socket.readyState !== WebSocket.OPEN) {
@@ -2773,6 +2858,10 @@
         if (capBtn) capBtn.addEventListener('click', requestBrowserCapture);
         const streamBtn = document.getElementById('screencast-toggle-btn');
         if (streamBtn) streamBtn.addEventListener('click', toggleScreencast);
+        // Human-in-the-loop steering (Task 3): clicks on the live frame inject
+        // into the mirrored Playwright page.
+        const viewerImg = document.getElementById('automation-viewer-img');
+        if (viewerImg) viewerImg.addEventListener('click', handleViewerClick);
         document.querySelectorAll('.action-trigger-btn[data-restart]').forEach(btn => {
             btn.addEventListener('click', () => triggerBotRestart(btn.dataset.restart));
         });

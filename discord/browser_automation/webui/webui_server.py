@@ -1137,6 +1137,96 @@ class ScreencastManager:
 screencast_manager = ScreencastManager()
 
 
+# ---------------------------------------------------------------------------
+# Human-in-the-loop steering (Task 3): inject the user's clicks on the live
+# screencast back into the mirrored Playwright page.
+#
+# The frontend sends normalized coordinates (x_ratio / y_ratio in [0, 1]) so we
+# don't have to reason about the screencast's downscaling — Playwright's
+# page.mouse.click() works in CSS/viewport pixels, so we scale the ratios by the
+# page's own viewport_size. We deliberately drive whatever page the screencast
+# is *currently mirroring* (screencast_manager._page) rather than re-selecting,
+# so the click lands on exactly the surface the user is looking at.
+# ---------------------------------------------------------------------------
+DEFAULT_VIEWPORT = {"width": 1920, "height": 1080}
+
+
+async def handle_user_action(data: dict) -> None:
+    """Dispatch a manual user_action from the screencast to the live page."""
+    action = (data.get("action") or "").lower()
+    if action != "click":
+        # Only click steering is supported today; ignore unknown actions quietly
+        # (forward-compat for future scroll/type/key actions).
+        await broadcast({
+            "type": "user_action_result",
+            "action": action or "unknown",
+            "ok": False,
+            "message": f"Unsupported user action: {action or '(none)'}",
+        })
+        return
+
+    page = screencast_manager._page
+    if page is None or page.is_closed():
+        await broadcast({
+            "type": "user_action_result",
+            "action": "click",
+            "ok": False,
+            "message": "No live page is being mirrored — start the stream first.",
+        })
+        return
+
+    # Normalized ratios from the viewer; clamp defensively to the page bounds.
+    try:
+        x_ratio = float(data.get("x_ratio"))
+        y_ratio = float(data.get("y_ratio"))
+    except (TypeError, ValueError):
+        await broadcast({
+            "type": "user_action_result",
+            "action": "click",
+            "ok": False,
+            "message": "Click coordinates missing or invalid.",
+        })
+        return
+    x_ratio = min(max(x_ratio, 0.0), 1.0)
+    y_ratio = min(max(y_ratio, 0.0), 1.0)
+
+    # Real CSS viewport of the mirrored page (None for headless-without-viewport;
+    # our persistent contexts always set 1920x1080, but fall back regardless).
+    try:
+        viewport = page.viewport_size or DEFAULT_VIEWPORT
+    except Exception:
+        viewport = DEFAULT_VIEWPORT
+    vw = viewport.get("width") or DEFAULT_VIEWPORT["width"]
+    vh = viewport.get("height") or DEFAULT_VIEWPORT["height"]
+
+    x = round(x_ratio * vw, 1)
+    y = round(y_ratio * vh, 1)
+
+    try:
+        await page.mouse.click(x, y)
+    except Exception as e:
+        logger.warning("Manual click injection failed at (%s, %s): %s", x, y, e)
+        await broadcast({
+            "type": "user_action_result",
+            "action": "click",
+            "ok": False,
+            "message": f"Click failed: {e}",
+        })
+        return
+
+    logger.info("Manual user click injected at viewport (%s, %s) "
+                "[ratio %.3f, %.3f] on %s", x, y, x_ratio, y_ratio,
+                screencast_manager._provider or "page")
+    await broadcast({
+        "type": "user_action_result",
+        "action": "click",
+        "ok": True,
+        "x": x,
+        "y": y,
+        "provider": screencast_manager._provider,
+    })
+
+
 # Context caching
 _HERMES_CTX = {"text": None, "mem_mtime": 0, "user_mtime": 0, "ts": 0}
 MAX_CONTEXT_CHARS = 24000  # defensive cap
@@ -2053,6 +2143,11 @@ async def ws_handler(websocket):
 
             elif msg_type == "stop_screencast":
                 await screencast_manager.stop()
+
+            elif msg_type == "user_action":
+                # Human-in-the-loop steering (Task 3): map a normalized click on
+                # the screencast viewport to an absolute click on the mirrored page.
+                await handle_user_action(data)
 
             elif msg_type == "restart_bot":
                 # Reuse the existing restart pathway (validates the bot key).
