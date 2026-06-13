@@ -2704,7 +2704,7 @@
         if (screencastFrameCount % 5 === 1) {
             const provider = (data.provider || 'LIVE').toString().toUpperCase();
             const tag = screencastFollowing ? '⟳ ' : '';  // follow-mode marker
-            setAutomationViewerStatus(`● ${tag}${provider} — ${screencastFrameCount} frames`, false);
+            setAutomationViewerStatus(`● ${tag}${provider}`, false);
         }
     }
 
