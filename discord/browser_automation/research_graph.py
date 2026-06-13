@@ -206,7 +206,7 @@ class ResearchGraph:
         # Fallback: any node with content
         for nid in reversed(self._creation_order):
             node = self.nodes.get(nid)
-            if node and node.content.strip() and node.node_type != AgentIntent.REFLECT:
+            if node and node.content.strip() and node.node_type != AgentIntent.REFLECT and node.source != "user_query":
                 return node.content
         return ""
 

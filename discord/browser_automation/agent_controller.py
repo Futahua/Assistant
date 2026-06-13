@@ -983,6 +983,129 @@ TOOLS: dict[str, ToolDefinition] = {
 }
 
 
+def parse_plan_step(step_str: str) -> dict | None:
+    s = step_str.lower().strip()
+    # Remove numbering like "1. ", "step 1: ", etc.
+    s = re.sub(r"^(?:step\s*\d+\s*[:\-\.]\s*|\d+\s*[:\-\.]\s*)", "", s).strip()
+    
+    # Pattern: navigate to/open/go to <url>
+    m = re.search(r"(?:navigate to|open|go to|visit)\s+(https?://\S+)", s)
+    if m:
+        return {"type": "navigate", "url": m.group(1)}
+        
+    # Pattern: navigate to/open youtube
+    if "youtube.com" in s or "youtube" in s:
+        if "search" not in s and "click" not in s and "play" not in s:
+            return {"type": "navigate", "url": "https://www.youtube.com"}
+            
+    # Pattern: search for <query>
+    m = re.search(r"(?:search for|search|type)\s+['\"]?([^'\"]+)['\"]?", s)
+    if m:
+        return {"type": "search", "query": m.group(1)}
+        
+    # Index parsing: 1st/first, 2nd/second, etc.
+    m_index = None
+    if any(x in s for x in ["1st", "first"]):
+        m_index = 0
+    elif any(x in s for x in ["2nd", "second"]):
+        m_index = 1
+    elif any(x in s for x in ["3rd", "third"]):
+        m_index = 2
+    elif any(x in s for x in ["4th", "fourth"]):
+        m_index = 3
+    elif any(x in s for x in ["5th", "fifth"]):
+        m_index = 4
+
+    # Click result/video
+    if any(x in s for x in ["click", "select", "open", "play"]):
+        if any(x in s for x in ["video", "result", "song", "thumbnail"]):
+            idx = m_index if m_index is not None else 0
+            return {"type": "click_result", "index": idx}
+            
+    if any(x in s for x in ["extract", "get content", "scrape", "copy"]):
+        return {"type": "extract"}
+        
+    return None
+
+
+async def run_deterministic_step(page: Any, step: dict) -> dict | None:
+    stype = step.get("type", "")
+    if stype == "navigate":
+        url = step.get("url", "")
+        if url:
+            return {"tool": "navigate", "params": {"url": url}}
+            
+    elif stype == "search":
+        query = step.get("query", "")
+        if query:
+            selectors = [
+                "input[name='search_query']",  # YouTube
+                "input[name='q']",             # Google
+                "textarea[name='q']",
+                "input[type='search']",
+                "input[placeholder*='search']",
+                "input[placeholder*='Search']"
+            ]
+            for sel in selectors:
+                try:
+                    loc = page.locator(sel)
+                    count = await loc.count()
+                    if count > 0:
+                        for i in range(count):
+                            el = loc.nth(i)
+                            if await el.is_visible():
+                                await el.click()
+                                await el.fill("")
+                                await page.keyboard.insert_text(query)
+                                await page.keyboard.press("Enter")
+                                await asyncio.sleep(2.0)
+                                return {"tool": "step_complete", "params": {}}
+                except Exception:
+                    continue
+            
+    elif stype == "click_result":
+        index = step.get("index", 0)
+        url_lower = page.url.lower()
+        if "youtube.com" in url_lower:
+            selectors = [
+                "ytd-video-renderer a#video-title",
+                "ytd-grid-video-renderer a#video-title",
+                "a#video-title",
+                "h3 a"
+            ]
+            for sel in selectors:
+                try:
+                    loc = page.locator(sel)
+                    count = await loc.count()
+                    if count > index:
+                        visible_count = 0
+                        for i in range(count):
+                            el = loc.nth(i)
+                            if await el.is_visible():
+                                if visible_count == index:
+                                    await el.click()
+                                    await asyncio.sleep(2.0)
+                                    return {"tool": "step_complete", "params": {}}
+                                visible_count += 1
+                except Exception:
+                    continue
+        elif "google.com" in url_lower:
+            try:
+                loc = page.locator("div#search a[href]:has(h3), .result__a, .tF2Cxc a")
+                count = await loc.count()
+                if count > index:
+                    await loc.nth(index).click()
+                    await asyncio.sleep(2.0)
+                    return {"tool": "step_complete", "params": {}}
+            except Exception:
+                pass
+                
+    elif stype == "extract":
+        return {"tool": "extract", "params": {}}
+        
+    return None
+
+
 async def execute_action(page: Any, action: dict, cancel_token: asyncio.Event | None = None) -> str:
     """Compatibility wrapper — dispatches via TOOLS registry."""
     try:
