@@ -1,9 +1,9 @@
 {
-  "last_report_path": null,
-  "last_run_at": "2026-06-02T13:07:38.200986+00:00",
-  "last_run_duration_seconds": null,
-  "last_run_summary": "deferred first run — curator seeded, will run after one interval; use `hermes curator run --dry-run` to preview now",
+  "last_report_path": "D:\\LapSlop brotherhood\\Programs\\Assistant\\HermesAI\\.hermes\\logs\\curator\\20260609-163017",
+  "last_run_at": "2026-06-09T16:30:17.849553+00:00",
+  "last_run_duration_seconds": 140.354857,
+  "last_run_summary": "auto: no changes; llm: ## Human summary of consolidation work\nI consolidated the clear prefix/domain clusters, archiving every absorbed sibling to keep the skill list small and the umbrellas discoverable.\n\n**Consolidated into new umbrella `github`:**\n- archived `…",
   "last_run_summary_shown_at": null,
   "paused": false,
-  "run_count": 0
+  "run_count": 1
 }

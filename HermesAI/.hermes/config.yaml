@@ -1,12 +1,13 @@
 model:
   provider: nous
-  base_url: https://inference.nousresearch.com/v1
+  base_url: ''
   default: stepfun/step-3.7-flash:free
 providers: {}
 fallback_providers: []
 credential_pool_strategies: {}
 toolsets:
 - hermes-cli
+max_concurrent_sessions: null
 agent:
   max_turns: 150
   gateway_timeout: 1800
@@ -48,7 +49,7 @@ terminal:
   persistent_shell: true
 web:
   backend: firecrawl
-  search_backend: 'ddgs'
+  search_backend: ddgs
   extract_backend: ''
   use_gateway: true
 browser:
@@ -103,6 +104,7 @@ compression:
   hygiene_hard_message_limit: 400
   protect_first_n: 3
   abort_on_summary_failure: false
+  codex_gpt55_autoraise: true
 prompt_caching:
   cache_ttl: 5m
 openrouter:
@@ -171,6 +173,13 @@ auxiliary:
     api_key: ''
     timeout: 30
     extra_body: {}
+  tts_audio_tags:
+    provider: auto
+    model: ''
+    base_url: ''
+    api_key: ''
+    timeout: 30
+    extra_body: {}
   triage_specifier:
     provider: auto
     model: ''
@@ -209,6 +218,7 @@ display:
   resume_max_assistant_lines: 3
   resume_skip_tool_only: true
   busy_input_mode: interrupt
+  interface: cli
   tui_auto_resume_recent: false
   tui_agents_nudge: true
   bell_on_complete: false
@@ -257,6 +267,12 @@ dashboard:
   oauth:
     client_id: ''
     portal_url: ''
+  basic_auth:
+    username: ''
+    password_hash: ''
+    password: ''
+    secret: ''
+    session_ttl_seconds: 0
   public_url: ''
 privacy:
   redact_pii: false
@@ -270,6 +286,11 @@ tts:
   openai:
     model: gpt-4o-mini-tts
     voice: alloy
+  gemini:
+    model: gemini-2.5-flash-preview-tts
+    voice: Kore
+    audio_tags: false
+    persona_prompt_file: ''
   xai:
     voice_id: eve
     language: en
@@ -307,7 +328,7 @@ voice:
   auto_tts: false
   beep_enabled: true
   silence_threshold: 200
-  silence_duration: 3.0
+  silence_duration: 3
 human_delay:
   mode: 'off'
   min_ms: 800
@@ -317,6 +338,7 @@ context:
 memory:
   memory_enabled: true
   user_profile_enabled: true
+  write_approval: false
   memory_char_limit: 2200
   user_char_limit: 1375
   provider: ''
@@ -343,6 +365,7 @@ skills:
   inline_shell: false
   inline_shell_timeout: 10
   guard_agent_created: false
+  write_approval: false
 curator:
   enabled: true
   interval_hours: 168
@@ -363,12 +386,10 @@ slack:
 discord:
   require_mention: true
   free_response_channels: ''
-  allowed_channels: '1497189738124279890,1512048888985682000'
-  allowed_thread_ids: '1512048888985682000'
+  allowed_channels: 1497189738124279890,1512048888985682000
   auto_thread: false
   thread_require_mention: false
   history_backfill: true
-  allow_bots: mentions
   history_backfill_limit: 50
   reactions: true
   channel_prompts: {}
@@ -376,6 +397,22 @@ discord:
   server_actions: ''
   allow_any_attachment: false
   max_attachment_bytes: 33554432
+  voice_fx:
+    enabled: false
+    ambient_enabled: true
+    ambient_path: ''
+    ambient_gain: 0.18
+    duck_gain: 0.06
+    speech_gain: 1
+    ack_enabled: true
+    ack_phrases:
+    - Let me look into that.
+    - One moment.
+    - Checking on that now.
+    - Give me a sec.
+    - On it.
+  allowed_thread_ids: '1512048888985682000'
+  allow_bots: mentions
 whatsapp: {}
 telegram:
   reactions: false
@@ -391,7 +428,7 @@ matrix:
   free_response_rooms: ''
   allowed_rooms: ''
 approvals:
-  mode: manual
+  mode: 'off'
   timeout: 60
   cron_mode: deny
   mcp_reload_confirm: true
@@ -461,7 +498,7 @@ streaming:
   edit_interval: 0.8
   buffer_threshold: 24
   cursor: " \u2589"
-  fresh_final_after_seconds: 60.0
+  fresh_final_after_seconds: 60
 sessions:
   auto_prune: false
   retention_days: 90
@@ -473,13 +510,15 @@ onboarding:
     openclaw_residue_cleanup: true
     tool_progress_prompt: true
     busy_input_prompt: true
+  profile_build: ask
 updates:
   pre_update_backup: false
   backup_keep: 5
+  non_interactive_local_changes: stash
 lsp:
   enabled: true
   wait_mode: document
-  wait_timeout: 5.0
+  wait_timeout: 5
   install_strategy: auto
   servers: {}
 x_search:
@@ -498,7 +537,7 @@ secrets:
 paste_collapse_threshold: 5
 paste_collapse_threshold_fallback: 5
 paste_collapse_char_threshold: 2000
-_config_version: 25
+_config_version: 29
 image_gen:
   use_gateway: true
 session_reset:
@@ -516,6 +555,7 @@ platform_toolsets:
   - kanban
   - memory
   - messaging
+  - moa
   - session_search
   - skills
   - terminal
@@ -547,3 +587,24 @@ known_plugin_toolsets:
   cli:
   - spotify
 
+# ── Fallback Model ────────────────────────────────────────────────────
+# Automatic provider failover when primary is unavailable.
+# Uncomment and configure to enable. Triggers on rate limits (429),
+# overload (529), service errors (503), or connection failures.
+#
+# Supported providers:
+#   openrouter   (OPENROUTER_API_KEY)  — routes to any model
+#   openai-codex (OAuth — hermes auth) — OpenAI Codex
+#   nous         (OAuth — hermes auth) — Nous Portal
+#   zai          (ZAI_API_KEY)         — Z.AI / GLM
+#   kimi-coding  (KIMI_API_KEY)        — Kimi / Moonshot
+#   kimi-coding-cn (KIMI_CN_API_KEY)   — Kimi / Moonshot (China)
+#   minimax      (MINIMAX_API_KEY)     — MiniMax
+#   minimax-cn   (MINIMAX_CN_API_KEY)  — MiniMax (China)
+#   bedrock      (AWS IAM / boto3)     — AWS Bedrock (Converse API)
+#
+# For custom OpenAI-compatible endpoints, add base_url and key_env.
+#
+# fallback_model:
+#   provider: openrouter
+#   model: anthropic/claude-sonnet-4

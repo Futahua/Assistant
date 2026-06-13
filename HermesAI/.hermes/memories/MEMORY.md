@@ -1,14 +1,3 @@
-Gateway startup (PowerShell, NOT Git Bash):
-  Start-Process -FilePath "<venv>/Scripts/python.exe" -ArgumentList "-m","hermes_cli.main","gateway","run"
-  HERMES_HOME is D:\LapSlop brotherhood\Programs\HermesAI\.hermes
-§
-Discord bridge: D:\LapSlop brotherhood\Local\discord-bridge\main.py (RoketPunchaBluu). Uses opencode/big-pickle. Start via PowerShell Start-Process for persistence. Bot token in .env as DISCORD_BOT_TOKEN. Never use write_file to edit .env — it masks secrets. Use terminal+Python or PowerShell instead.
-§
-2026-06-04: CRITICAL LESSON — killing ALL python.exe kills the gateway too.
-When cleaning up zombie bridge processes, target by CommandLine (main.py), not blanket kill.
-Gateway and bridge are both python.exe — Stop-Process -Force on all pythons kills the gateway.
-Use targeted PID kills based on CommandLine matching instead.
-§
 Discord bridge slash commands: /opencode, /status, /session, /help, /stop. Persistent session. Hermes context on first msg. File-based IPC (.hermes_prompt watcher) for Hermes-to-channel injection. CHANNEL_ID in .env must be text channel ID, not guild ID.
 §
 2026-06-04: CRITICAL LESSON — load_dotenv() default override=False causes 401.
