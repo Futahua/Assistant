@@ -855,6 +855,15 @@ class ScreencastManager:
         self._lock = asyncio.Lock()
         self._loop = None             # event loop the page/session live on
         self._frames_sent = 0
+        # Follow mode: when the user starts the stream without pinning a
+        # provider, a background watcher re-attaches the screencast to whatever
+        # page the agent is actively driving (e.g. a freshly opened /web-do page).
+        self._follow = False
+        self._pinned_provider = None  # explicit provider, if pinned
+        self._follow_task = None
+        # Screencast params, reused when the watcher re-attaches to a new page.
+        self._params = {"format": "jpeg", "quality": 60,
+                        "maxWidth": 1280, "maxHeight": 900, "everyNthFrame": 1}
 
     @property
     def active(self) -> bool:
@@ -865,6 +874,7 @@ class ScreencastManager:
             "active": self.active,
             "provider": self._provider,
             "frames": self._frames_sent,
+            "following": self._follow,
         }
 
     def _on_frame(self, params: dict) -> None:
@@ -917,72 +927,186 @@ class ScreencastManager:
     async def start(self, provider: str | None = None,
                     max_width: int = 1280, max_height: int = 900,
                     quality: int = 60, every_nth: int = 1) -> dict:
-        """Begin (or restart) the screencast on the active page."""
+        """Begin (or restart) the screencast on the active page.
+
+        Without an explicit ``provider``, the stream enters *follow mode*: a
+        background watcher keeps it attached to whichever page the agent is
+        actively driving, re-attaching when the agent opens a new page.
+        """
+        # Cancel any prior follow watcher before re-arming (outside the lock —
+        # the watcher may be awaiting it).
+        await self._cancel_follow_watcher()
         async with self._lock:
             # Tear down any existing session first (e.g. switching pages).
-            await self._stop_locked()
+            await self._teardown_session_locked()
 
-            if shared_browser_mgr is None:
-                return {"ok": False, "error": "Browser manager not running."}
+            self._params = {"format": "jpeg", "quality": quality,
+                            "maxWidth": max_width, "maxHeight": max_height,
+                            "everyNthFrame": every_nth}
+            self._pinned_provider = provider
+            self._follow = provider is None
+
             page, chosen = _select_active_page(provider)
             if page is None:
                 return {"ok": False, "error": "No active browser page to mirror."}
 
-            try:
-                context = page.context
-                session = await context.new_cdp_session(page)
-            except Exception as e:
-                return {"ok": False, "error": f"Could not open CDP session: {e}"}
+            ok, err = await self._attach_locked(page, chosen)
+            if not ok:
+                self._follow = False
+                return {"ok": False, "error": err}
 
-            self._session = session
-            self._page = page
-            self._provider = chosen
-            self._loop = asyncio.get_running_loop()
             self._frames_sent = 0
+            if self._follow:
+                self._ensure_follow_watcher()
+            await broadcast({"type": "screencast_started", "provider": chosen,
+                             "following": self._follow})
+            return {"ok": True, "provider": chosen}
 
-            session.on("Page.screencastFrame", self._on_frame)
-            # Stop cleanly if the mirrored page goes away. Guard the create_task
-            # so a close firing during loop shutdown can't raise "loop is closed".
-            def _on_page_close(*_):
-                try:
-                    loop = self._loop
-                    if loop is not None and not loop.is_closed():
-                        loop.create_task(self.stop())
-                except Exception:
-                    pass
+    async def _attach_locked(self, page, chosen) -> tuple:
+        """Open a CDP session on ``page`` and start the screencast. Caller holds
+        the lock. Returns (ok, error_or_None). Assumes any prior session was
+        already torn down via _stop_locked()."""
+        if shared_browser_mgr is None:
+            return False, "Browser manager not running."
+        try:
+            session = await page.context.new_cdp_session(page)
+        except Exception as e:
+            return False, f"Could not open CDP session: {e}"
+
+        self._session = session
+        self._page = page
+        self._provider = chosen
+        self._loop = asyncio.get_running_loop()
+
+        session.on("Page.screencastFrame", self._on_frame)
+        # When the mirrored page closes: in follow mode let the watcher pick up
+        # the next page; otherwise stop the stream. Guard create_task so a close
+        # during loop shutdown can't raise "loop is closed".
+        def _on_page_close(*_):
             try:
-                page.once("close", _on_page_close)
+                loop = self._loop
+                if loop is None or loop.is_closed():
+                    return
+                if self._follow:
+                    loop.create_task(self._reattach_if_needed())
+                else:
+                    loop.create_task(self.stop())
             except Exception:
                 pass
+        try:
+            page.once("close", _on_page_close)
+        except Exception:
+            pass
 
+        try:
+            await session.send("Page.startScreencast", self._params)
+        except Exception as e:
+            await self._stop_locked()
+            return False, f"startScreencast failed: {e}"
+        return True, None
+
+    def _ensure_follow_watcher(self) -> None:
+        """Start the follow watcher task if not already running."""
+        if self._follow_task is None or self._follow_task.done():
+            self._follow_task = asyncio.get_running_loop().create_task(self._follow_loop())
+
+    async def _follow_loop(self, poll_interval: float = 1.0) -> None:
+        """Re-attach the screencast to the agent's active page as it changes."""
+        while self._follow and self._session is not None:
             try:
-                await session.send("Page.startScreencast", {
-                    "format": "jpeg",
-                    "quality": quality,
-                    "maxWidth": max_width,
-                    "maxHeight": max_height,
-                    "everyNthFrame": every_nth,
-                })
+                await self._reattach_if_needed()
+            except asyncio.CancelledError:
+                raise
             except Exception as e:
-                await self._stop_locked()
-                return {"ok": False, "error": f"startScreencast failed: {e}"}
+                logger.debug("screencast follow iteration failed: %s", e)
+            await asyncio.sleep(poll_interval)
 
-            await broadcast({"type": "screencast_started", "provider": chosen})
-            return {"ok": True, "provider": chosen}
+    async def _reattach_if_needed(self) -> None:
+        """Switch the screencast to a newly-active page when appropriate.
+
+        Re-attach when (a) the mirrored page has closed, or (b) the agent page
+        (the page /web-do drives) is live and differs from what we're mirroring.
+        We deliberately only chase the *agent* page — not idle provider tabs —
+        so the stream doesn't flap between equally-valid background pages.
+        """
+        async with self._lock:
+            if not self._follow or self._session is None:
+                return
+
+            current = self._page
+            current_closed = True
+            try:
+                current_closed = current is None or current.is_closed()
+            except Exception:
+                current_closed = True
+
+            target, chosen = self._pick_follow_target()
+            if target is None:
+                # Nothing live to mirror right now; keep the last session unless
+                # it's dead, in which case tear down.
+                if current_closed:
+                    await self._stop_locked()
+                    self._follow = False
+                    await broadcast({"type": "screencast_stopped"})
+                return
+
+            # Only switch when the current page died or the agent moved to a new page.
+            if not current_closed and target is current:
+                return
+
+            await self._stop_locked_keep_follow()
+            ok, _ = await self._attach_locked(target, chosen)
+            if ok:
+                await broadcast({"type": "screencast_started", "provider": chosen,
+                                 "following": True})
+
+    def _pick_follow_target(self):
+        """Choose the page to follow: the live agent page if present, else any
+        live provider page. Returns (page, label) or (None, None)."""
+        mgr = shared_browser_mgr
+        if mgr is None:
+            return None, None
+        try:
+            agent_page = getattr(mgr, "_agent_page", None)
+            if agent_page is not None and not agent_page.is_closed():
+                return agent_page, "agent"
+        except Exception:
+            pass
+        # Fall back to the standard selector (any live provider page).
+        return _select_active_page(None)
 
     async def stop(self) -> dict:
         async with self._lock:
+            self._follow = False
             was_active = self._session is not None
             await self._stop_locked()
+        # Cancel the watcher outside the lock (it may be awaiting the lock).
+        await self._cancel_follow_watcher()
         if was_active:
             await broadcast({"type": "screencast_stopped"})
         return {"ok": True}
 
+    async def _cancel_follow_watcher(self) -> None:
+        task = self._follow_task
+        self._follow_task = None
+        if task is not None and not task.done():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
     async def _stop_locked(self) -> None:
-        """Tear down the session. Caller must hold self._lock."""
+        """Tear down the session AND exit follow mode. Caller holds the lock."""
+        self._follow = False
+        await self._teardown_session_locked()
+
+    async def _stop_locked_keep_follow(self) -> None:
+        """Tear down the current session but stay in follow mode (used when the
+        watcher hops to a new page). Caller holds the lock."""
+        await self._teardown_session_locked()
+
+    async def _teardown_session_locked(self) -> None:
         session = self._session
         self._session = None
-        page = self._page
         self._page = None
         self._provider = None
         if session is not None:

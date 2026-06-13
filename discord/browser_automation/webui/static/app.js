@@ -1655,7 +1655,7 @@
         else if (data.type === 'action_result') handleActionResult(data);
         // ── Live CDP screencast (Issue F) ───────────────────────────────────
         else if (data.type === 'screencast_frame') renderScreencastFrame(data);
-        else if (data.type === 'screencast_started') setScreencastActive(true, data.provider);
+        else if (data.type === 'screencast_started') setScreencastActive(true, data.provider, data.following);
         else if (data.type === 'screencast_stopped') setScreencastActive(false);
         else if (data.type === 'screencast_error') { setScreencastActive(false); setAutomationViewerStatus(data.message || 'Screencast error.', true); }
     }
@@ -2686,6 +2686,7 @@
 
     // ── Live CDP screencast (Issue F) ───────────────────────────────────────
     let screencastActive = false;
+    let screencastFollowing = false;
     let screencastFrameCount = 0;
 
     // A continuous JPEG frame from Page.startScreencast — render it into the
@@ -2702,12 +2703,14 @@
         // Throttle the status text update so we don't thrash the DOM per frame.
         if (screencastFrameCount % 5 === 1) {
             const provider = (data.provider || 'LIVE').toString().toUpperCase();
-            setAutomationViewerStatus(`● ${provider} — ${screencastFrameCount} frames`, false);
+            const tag = screencastFollowing ? '⟳ ' : '';  // follow-mode marker
+            setAutomationViewerStatus(`● ${tag}${provider} — ${screencastFrameCount} frames`, false);
         }
     }
 
-    function setScreencastActive(active, provider) {
+    function setScreencastActive(active, provider, following) {
         screencastActive = !!active;
+        if (typeof following === 'boolean') screencastFollowing = following;
         if (active) screencastFrameCount = 0;
         const btn = document.getElementById('screencast-toggle-btn');
         if (btn) {
@@ -2715,8 +2718,10 @@
             btn.classList.toggle('streaming', active);
         }
         if (active) {
-            setAutomationViewerStatus(`● LIVE ${(provider || '').toString().toUpperCase()}`, false);
+            const tag = screencastFollowing ? '⟳ FOLLOWING ' : 'LIVE ';
+            setAutomationViewerStatus(`● ${tag}${(provider || '').toString().toUpperCase()}`, false);
         } else {
+            screencastFollowing = false;
             setAutomationViewerStatus('STREAM STOPPED', false);
         }
     }
@@ -2724,7 +2729,7 @@
     // Reconcile the toggle with the server's authoritative status on (re)connect.
     function applyScreencastStatus(status) {
         if (!status) return;
-        setScreencastActive(!!status.active, status.provider);
+        setScreencastActive(!!status.active, status.provider, !!status.following);
         if (status.active && typeof status.frames === 'number') {
             screencastFrameCount = status.frames;
         }
