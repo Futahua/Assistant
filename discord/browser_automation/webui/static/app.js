@@ -804,10 +804,28 @@
 
     function formatMarkdown(text) {
         if (!text) return '';
-        if (window.marked) {
-            return marked.parse(text);
+
+        // Web providers (Gemini, etc.) often return raw image URLs as plain
+        // text. marked.js only renders explicit ![alt](url) image syntax, so
+        // pre-process raw image links + Google gstatic thumbnails into markdown
+        // image tags before compiling, skipping URLs already inside a markdown
+        // image or a parenthesised link target.
+        let processedText = text;
+        try {
+            const imagePattern = /(?<!\!\[[^\]]*\]\()(?<!\()(https?:\/\/[^\s)]+?\.(?:png|jpg|jpeg|gif|webp)(?:\?[^\s)]+)?|https?:\/\/encrypted-tbn[a-z0-9]\.gstatic\.com\/images\?q=tbn:[^\s)]+)/gi;
+            processedText = processedText.replace(imagePattern, (match) => {
+                return `\n\n![Web Image](${match})\n\n`;
+            });
+        } catch (e) {
+            // Lookbehind is unsupported on very old engines — fall back to raw text.
+            console.error("Image auto-embed error:", e);
+            processedText = text;
         }
-        return escapeHtml(text).replace(/\n/g, '<br>');
+
+        if (window.marked) {
+            return marked.parse(processedText);
+        }
+        return escapeHtml(processedText).replace(/\n/g, '<br>');
     }
 
     function enhanceCodeBlocks(container) {
@@ -983,6 +1001,25 @@
             const timeEl = liveAgentMessageElement.querySelector('.message-timestamp');
             if (timeEl) {
                 timeEl.textContent = new Date().toLocaleTimeString();
+            }
+            // Fix stale bot identity: the placeholder may have been created with
+            // the PREVIOUS bot's name/avatar (activeBot was stale when the turn
+            // started). Once the real bot is known, swap the author row so the
+            // typing indicator + bubble show the correct identity immediately,
+            // without waiting for a page reload / history re-render.
+            if (bot) {
+                const currentNameEl = liveAgentMessageElement.querySelector('.message-author-name');
+                const currentBot = currentNameEl ? (currentNameEl.dataset.bot || '').toLowerCase() : '';
+                const targetBot = bot.toLowerCase();
+                if (currentBot !== targetBot) {
+                    const oldRow = liveAgentMessageElement.querySelector('.message-author-row');
+                    const newRow = buildAuthorRow(bot);
+                    if (oldRow) {
+                        liveAgentMessageElement.replaceChild(newRow, oldRow);
+                    } else {
+                        liveAgentMessageElement.insertBefore(newRow, liveAgentMessageElement.firstChild);
+                    }
+                }
             }
             return liveAgentMessageElement;
         }
@@ -1376,7 +1413,129 @@
                 li.querySelector('.download-btn').addEventListener('click', (e) => { e.stopPropagation(); triggerFileDownload(file.path); });
                 li.addEventListener('click', () => previewFile(file.path, file.name));
             }
+
+            // Copy absolute path: right-click (PC) or long-press (mobile).
+            li.addEventListener('contextmenu', (e) => {
+                e.preventDefault();
+                copyPathToClipboard(file.path, file.name);
+            });
+            let longPressTimer = null;
+            let longPressFired = false;
+            const cancelLongPress = () => {
+                if (longPressTimer) { clearTimeout(longPressTimer); longPressTimer = null; }
+            };
+            li.addEventListener('touchstart', () => {
+                longPressFired = false;
+                cancelLongPress();
+                longPressTimer = setTimeout(() => {
+                    longPressFired = true;
+                    if (navigator.vibrate) { try { navigator.vibrate(30); } catch (e) {} }
+                    copyPathToClipboard(file.path, file.name);
+                }, 500);
+            }, { passive: true });
+            li.addEventListener('touchmove', cancelLongPress, { passive: true });
+            li.addEventListener('touchend', (e) => {
+                cancelLongPress();
+                // Suppress the click-through (preview/open) that follows a long-press copy.
+                if (longPressFired) { e.preventDefault(); longPressFired = false; }
+            });
+
             elements.fileList.appendChild(li);
+        });
+    }
+
+    // Copy a file's absolute machine path to the clipboard and flash a
+    // monospace zine toast confirming the copy.
+    function copyPathToClipboard(absPath, fileName) {
+        const path = absPath || '';
+        const done = () => showExplorerToast(`📋 COPIED PATH${fileName ? ` // ${fileName}` : ''}`, path);
+        const fail = () => showExplorerToast('⚠ COPY FAILED', path, true);
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(path).then(done).catch(() => {
+                if (legacyCopyText(path)) done(); else fail();
+            });
+        } else {
+            if (legacyCopyText(path)) done(); else fail();
+        }
+    }
+
+    // Fallback clipboard write for insecure contexts / older browsers.
+    function legacyCopyText(text) {
+        try {
+            const ta = document.createElement('textarea');
+            ta.value = text;
+            ta.style.position = 'fixed';
+            ta.style.opacity = '0';
+            document.body.appendChild(ta);
+            ta.focus();
+            ta.select();
+            const ok = document.execCommand('copy');
+            document.body.removeChild(ta);
+            return ok;
+        } catch (e) {
+            return false;
+        }
+    }
+
+    let explorerToastTimer = null;
+    function showExplorerToast(title, detail, isError = false) {
+        let toast = document.getElementById('explorer-toast');
+        if (!toast) {
+            toast = document.createElement('div');
+            toast.id = 'explorer-toast';
+            document.body.appendChild(toast);
+        }
+        toast.classList.toggle('explorer-toast-error', !!isError);
+        toast.innerHTML = `
+            <div class="explorer-toast-title">${escapeHtml(title)}</div>
+            ${detail ? `<div class="explorer-toast-path">${escapeHtml(detail)}</div>` : ''}
+        `;
+        // Force reflow so the entrance transition replays on rapid repeats.
+        void toast.offsetWidth;
+        toast.classList.add('explorer-toast-visible');
+        if (explorerToastTimer) clearTimeout(explorerToastTimer);
+        explorerToastTimer = setTimeout(() => {
+            toast.classList.remove('explorer-toast-visible');
+        }, 2600);
+    }
+
+    // Click the empty area of the breadcrumbs bar → turn it into a path input.
+    // Paste an absolute path + Enter to navigate there; Escape/blur restores
+    // the breadcrumb trail.
+    function initBreadcrumbsPasteNav() {
+        const bar = elements.breadcrumbs;
+        if (!bar) return;
+        bar.addEventListener('click', (e) => {
+            // Only react when the bar itself (not a breadcrumb chip) was clicked.
+            if (e.target !== bar) return;
+            if (bar.querySelector('.breadcrumb-path-input')) return;
+
+            const input = document.createElement('input');
+            input.type = 'text';
+            input.className = 'breadcrumb-path-input';
+            input.value = currentPath || '';
+            input.placeholder = 'Paste an absolute path, then press Enter…';
+            input.spellcheck = false;
+            input.autocapitalize = 'off';
+            input.autocomplete = 'off';
+
+            const restore = () => renderBreadcrumbs(currentPath);
+            input.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Enter') {
+                    ev.preventDefault();
+                    const target = input.value.trim();
+                    if (target) loadDirectory(target); else restore();
+                } else if (ev.key === 'Escape') {
+                    ev.preventDefault();
+                    restore();
+                }
+            });
+            input.addEventListener('blur', restore);
+
+            bar.innerHTML = '';
+            bar.appendChild(input);
+            input.focus();
+            input.select();
         });
     }
 
@@ -1484,10 +1643,16 @@
     }
 
     function handleWebSocketMessage(data) {
-        if (data.type === 'sync') handleStateSync(data.state);
+        if (data.type === 'sync') { handleStateSync(data.state); if (data.consoles) seedBotConsoles(data.consoles); }
         else if (data.type === 'state') handleStateUpdate(data.state);
         else if (data.type === 'answer') { typewriteAnswerInPlaceholder(data.answer, true, data.files || null, data.bot || null); if (data.state) handleStateUpdate(data.state); }
         else if (data.type === 'error') { appendSystemMessage(`Error: ${data.message}`); if (data.state) handleStateUpdate(data.state); }
+        // ── Bot Network Consolidation (Task 7) ──────────────────────────────
+        else if (data.type === 'bot_console') appendBotConsoleLines(data.bot, data.lines || []);
+        else if (data.type === 'consoles_snapshot') seedBotConsoles(data.consoles || {});
+        else if (data.type === 'browser_frame') renderBrowserFrame(data);
+        else if (data.type === 'browser_frame_error') setAutomationViewerStatus(data.message || 'Capture failed.', true);
+        else if (data.type === 'action_result') handleActionResult(data);
     }
 
     function handleStateSync(state) {
@@ -1586,6 +1751,7 @@
 
     function initEvents() {
         initSettingsTabs();
+        initBreadcrumbsPasteNav();
         function resetInputAfterSend() {
             elements.chatInput.value = '';
             elements.chatInput.rows = 1;
@@ -2415,6 +2581,126 @@
         }
     }
 
+    // ── Bot Network Consolidation (Task 7) ──────────────────────────────────
+
+    // Live bot consoles: ring buffer of recent stdout/stderr lines per bot,
+    // streamed over the WebSocket from the server's log tailer.
+    const botConsoleBuffers = { gateway: [], bridge: [], openclaw: [] };
+    const BOT_CONSOLE_MAX = 200;
+    let activeConsoleBot = 'bridge';
+
+    const BOT_CONSOLE_LABELS = {
+        gateway: 'IM_MINKOOK // GATEWAY',
+        bridge: 'ROKETPUNCHABLUU // BRIDGE',
+        openclaw: 'FASHION // OPENCLAW',
+    };
+
+    function seedBotConsoles(consoles) {
+        if (!consoles) return;
+        Object.keys(consoles).forEach(bot => {
+            const lines = consoles[bot] || [];
+            botConsoleBuffers[bot] = lines.slice(-BOT_CONSOLE_MAX);
+        });
+        renderBotConsole();
+    }
+
+    function appendBotConsoleLines(bot, lines) {
+        if (!bot || !lines || !lines.length) return;
+        if (!botConsoleBuffers[bot]) botConsoleBuffers[bot] = [];
+        botConsoleBuffers[bot].push(...lines);
+        if (botConsoleBuffers[bot].length > BOT_CONSOLE_MAX) {
+            botConsoleBuffers[bot] = botConsoleBuffers[bot].slice(-BOT_CONSOLE_MAX);
+        }
+        // Reflect a fresh-activity badge on the tab even when not selected.
+        const tab = document.querySelector(`.bot-console-tab[data-bot="${bot}"]`);
+        if (tab && bot !== activeConsoleBot) tab.classList.add('has-activity');
+        if (bot === activeConsoleBot) renderBotConsole();
+    }
+
+    function renderBotConsole() {
+        const out = document.getElementById('bot-live-console');
+        if (!out) return;
+        const lines = botConsoleBuffers[activeConsoleBot] || [];
+        if (!lines.length) {
+            out.innerHTML = `<div class="console-entry console-empty">No console output yet for ${escapeHtml(BOT_CONSOLE_LABELS[activeConsoleBot] || activeConsoleBot)}.</div>`;
+        } else {
+            out.innerHTML = lines.map(l => {
+                const cls = /error|trace|exception|fail|critical/i.test(l) ? 'console-entry console-err'
+                          : /warn/i.test(l) ? 'console-entry console-warn' : 'console-entry';
+                return `<div class="${cls}">${escapeHtml(l)}</div>`;
+            }).join('');
+        }
+        out.scrollTop = out.scrollHeight;
+    }
+
+    function selectConsoleBot(bot) {
+        activeConsoleBot = bot;
+        document.querySelectorAll('.bot-console-tab').forEach(tab => {
+            const isActive = tab.dataset.bot === bot;
+            tab.classList.toggle('active', isActive);
+            if (isActive) tab.classList.remove('has-activity');
+        });
+        renderBotConsole();
+    }
+
+    // Automation viewer: shows the latest captured browser frame.
+    function renderBrowserFrame(data) {
+        const img = document.getElementById('automation-viewer-img');
+        const empty = document.getElementById('automation-viewer-empty');
+        if (img && data.dataUrl) {
+            img.src = data.dataUrl;
+            img.style.display = 'block';
+            if (empty) empty.style.display = 'none';
+        }
+        const provider = (data.provider || '').toString().toUpperCase();
+        const ts = data.ts ? new Date(data.ts * 1000).toLocaleTimeString() : new Date().toLocaleTimeString();
+        setAutomationViewerStatus(`${provider || 'FRAME'} @ ${ts}${data.url ? ` — ${data.url}` : ''}`, false);
+    }
+
+    function setAutomationViewerStatus(text, isError) {
+        const status = document.getElementById('automation-viewer-status');
+        if (!status) return;
+        status.textContent = text;
+        status.classList.toggle('viewer-status-error', !!isError);
+    }
+
+    function requestBrowserCapture() {
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+            setAutomationViewerStatus('WebSocket disconnected.', true);
+            return;
+        }
+        setAutomationViewerStatus('Capturing frame…', false);
+        socket.send(JSON.stringify({ type: 'capture_browser' }));
+    }
+
+    // Action triggers: restart a bot / capture a frame.
+    function triggerBotRestart(bot) {
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+            showExplorerToast('⚠ WEBSOCKET DISCONNECTED', `Cannot restart ${bot}`, true);
+            return;
+        }
+        showExplorerToast(`♻ RESTART // ${bot.toUpperCase()}`, 'Restart command sent…');
+        socket.send(JSON.stringify({ type: 'restart_bot', bot }));
+    }
+
+    function handleActionResult(data) {
+        const ok = !!data.ok;
+        const label = (data.bot || data.action || 'ACTION').toUpperCase();
+        showExplorerToast(`${ok ? '✓' : '⚠'} ${label}`, data.message || (ok ? 'Done.' : 'Failed.'), !ok);
+    }
+
+    function initBotNetworkControls() {
+        document.querySelectorAll('.bot-console-tab').forEach(tab => {
+            tab.addEventListener('click', () => selectConsoleBot(tab.dataset.bot));
+        });
+        const capBtn = document.getElementById('automation-capture-btn');
+        if (capBtn) capBtn.addEventListener('click', requestBrowserCapture);
+        document.querySelectorAll('.action-trigger-btn[data-restart]').forEach(btn => {
+            btn.addEventListener('click', () => triggerBotRestart(btn.dataset.restart));
+        });
+        selectConsoleBot(activeConsoleBot);
+    }
+
     // Interactive generative art: each tap regrows the botanical specimen with
     // new leaf curves and blooms. Pure SVG, on-theme palette.
     function initArtCanvas() {
@@ -2485,6 +2771,7 @@
         // and populate the right-rail customization editor.
         loadBotConfig(false).then(() => { refreshChatAvatars(); renderBotConfigEditor(); loadBotStatus(); });
         initArtCanvas();
+        initBotNetworkControls();
     }
 
     document.addEventListener('DOMContentLoaded', init);

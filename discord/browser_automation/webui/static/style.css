@@ -1544,6 +1544,11 @@ input:checked + .slider:before {
   margin-bottom: 10px;
   text-transform: uppercase;
   font-weight: bold;
+  /* The empty area is clickable to paste an absolute path — hint with a text
+     caret and a little breathing room so there's somewhere to click. */
+  cursor: text;
+  min-height: 18px;
+  padding: 2px 0;
 }
 
 .breadcrumb-item {
@@ -1555,6 +1560,25 @@ input:checked + .slider:before {
   content: " >";
   color: var(--ink-black);
   padding-left: 4px;
+}
+
+/* Paste-to-navigate input shown when the breadcrumb bar's empty area is clicked */
+.breadcrumb-path-input {
+  flex: 1 1 100%;
+  min-width: 0;
+  background-color: var(--input-bg, var(--card-bg));
+  border: 1.5px solid var(--ink-black);
+  color: var(--ink-black);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  outline: none;
+  text-transform: none;
+  font-weight: normal;
+}
+
+.breadcrumb-path-input:focus {
+  box-shadow: 2px 2px 0 var(--turmeric-saffron);
 }
 
 .file-list-container {
@@ -2278,3 +2302,224 @@ input:checked + .slider:before {
     display: none !important;
   }
 }
+
+/* ---------------------------------------------------------------------------
+   Auto-embedded web images inside chat bubbles (Issue C).
+   Web providers return raw image URLs; formatMarkdown() rewrites them to
+   markdown images. Frame them zine-style: hard ink border, contained size.
+   --------------------------------------------------------------------------- */
+.message-content img {
+  max-width: 100%;
+  max-height: 350px;
+  display: block;
+  margin-top: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--ink-black); /* Brutalist border */
+  object-fit: contain;
+}
+
+/* ---------------------------------------------------------------------------
+   File Explorer "copied path" toast (Issue E). Monospace zine block that
+   slides up from the bottom-right, matching the brutalist hard-border look.
+   --------------------------------------------------------------------------- */
+#explorer-toast {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 2000;
+  max-width: min(420px, 80vw);
+  background-color: var(--canvas-bg);
+  color: var(--ink-black);
+  border: 2px solid var(--ink-black);
+  box-shadow: 4px 4px 0 var(--turmeric-saffron);
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0;
+  transform: translateY(12px);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+#explorer-toast.explorer-toast-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+#explorer-toast.explorer-toast-error {
+  box-shadow: 4px 4px 0 var(--accent-red);
+}
+
+.explorer-toast-title {
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+
+.explorer-toast-path {
+  color: var(--text-secondary, var(--ink-black));
+  word-break: break-all;
+  opacity: 0.85;
+}
+
+@media (max-width: 600px) {
+  #explorer-toast {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    max-width: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Bot Network Consolidation (Task 7): action triggers, live consoles,
+   automation viewer. Brutalist zine styling consistent with the rail.
+   --------------------------------------------------------------------------- */
+.action-trigger-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.action-trigger-btn {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ink-black);
+  background-color: var(--canvas-bg);
+  border: 1.5px solid var(--ink-black);
+  padding: 5px 9px;
+  cursor: pointer;
+  transition: transform 0.05s ease, box-shadow 0.1s ease, background-color 0.1s ease;
+}
+
+.action-trigger-btn:hover {
+  background-color: var(--turmeric-saffron);
+  box-shadow: 2px 2px 0 var(--ink-black);
+}
+
+.action-trigger-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+
+/* Live console tabs */
+.bot-console-tabs {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.bot-console-tab {
+  position: relative;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.04em;
+  color: var(--ink-black);
+  background-color: var(--canvas-bg);
+  border: 1.5px solid var(--ink-black);
+  border-bottom: none;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.bot-console-tab.active {
+  background-color: var(--ink-black);
+  color: var(--canvas-bg);
+}
+
+/* Unread-activity dot on an inactive console tab */
+.bot-console-tab.has-activity::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: var(--accent-red, #a84343);
+}
+
+.bot-live-console {
+  height: 150px;
+  overflow-y: auto;
+  background-color: var(--ink-black);
+  color: #c7e0b0;
+  border: 1.5px solid var(--ink-black);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bot-live-console .console-entry { margin: 0; }
+.bot-live-console .console-empty { color: #7d8a72; font-style: italic; }
+.bot-live-console .console-err { color: #f08a8a; }
+.bot-live-console .console-warn { color: #e7c46b; }
+
+/* Automation viewer */
+.automation-viewer {
+  margin-top: 8px;
+  border: 1.5px solid var(--ink-black);
+  background-color: var(--card-bg, var(--canvas-bg));
+}
+
+.automation-viewer-frame {
+  position: relative;
+  min-height: 120px;
+  max-height: 280px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    repeating-linear-gradient(45deg, transparent, transparent 6px,
+      rgba(26, 26, 24, 0.06) 6px, rgba(26, 26, 24, 0.06) 12px);
+}
+
+.automation-viewer-frame img {
+  display: block;
+  max-width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+}
+
+.automation-viewer-empty {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary, var(--ink-black));
+  opacity: 0.7;
+  padding: 30px 10px;
+}
+
+.automation-viewer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1.5px solid var(--ink-black);
+  padding: 6px 8px;
+}
+
+.automation-viewer-status {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary, var(--ink-black));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.automation-viewer-status.viewer-status-error { color: var(--accent-red, #a84343); }

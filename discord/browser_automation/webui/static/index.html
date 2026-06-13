@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Lora:ital@0;1&family=Space+Grotesk:wght@500;700&family=DM+Sans:wght@500;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.4.4">
+    <link rel="stylesheet" href="style.css?v=1.4.5">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#f0ead8">
     <script src="https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js"></script>
@@ -164,6 +164,39 @@
                             <div class="section-tag">[BOT_NETWORK]</div>
                             <div id="diag-bot-network-status">
                                 <!-- Rendered dynamically -->
+                            </div>
+
+                            <!-- Action triggers: restart bots / capture frames -->
+                            <div class="section-tag" style="margin-top: 18px;">[ACTION_TRIGGERS]</div>
+                            <div class="action-trigger-row">
+                                <button class="action-trigger-btn" data-restart="gateway" title="Restart Gateway">♻ GATEWAY</button>
+                                <button class="action-trigger-btn" data-restart="bridge" title="Restart Bridge">♻ BRIDGE</button>
+                                <button class="action-trigger-btn" data-restart="openclaw" title="Restart OpenClaw">♻ OPENCLAW</button>
+                                <button class="action-trigger-btn" data-restart="all" title="Restart the whole network">♻ ALL</button>
+                            </div>
+
+                            <!-- Live bot consoles: stdout/stderr streamed over WS -->
+                            <div class="section-tag" style="margin-top: 18px;">[LIVE_CONSOLE]</div>
+                            <div class="bot-console-tabs">
+                                <button class="bot-console-tab active" data-bot="bridge">BRIDGE</button>
+                                <button class="bot-console-tab" data-bot="gateway">GATEWAY</button>
+                                <button class="bot-console-tab" data-bot="openclaw">OPENCLAW</button>
+                            </div>
+                            <div id="bot-live-console" class="bot-live-console">
+                                <div class="console-entry console-empty">Waiting for console output…</div>
+                            </div>
+
+                            <!-- Browser automation viewer: latest captured frame -->
+                            <div class="section-tag" style="margin-top: 18px;">[AUTOMATION_VIEWER]</div>
+                            <div class="automation-viewer">
+                                <div class="automation-viewer-frame">
+                                    <span id="automation-viewer-empty" class="automation-viewer-empty">No frame captured yet.</span>
+                                    <img id="automation-viewer-img" alt="Browser automation frame" style="display:none;" />
+                                </div>
+                                <div class="automation-viewer-bar">
+                                    <span id="automation-viewer-status" class="automation-viewer-status">IDLE</span>
+                                    <button id="automation-capture-btn" class="action-trigger-btn" title="Capture the active browser page">⧉ CAPTURE</button>
+                                </div>
                             </div>
 
                             <!-- Bot identity + model customization (name, pfp, model, provider) -->
@@ -336,6 +369,6 @@
             });
         }
     </script>
-    <script src="app.js?v=1.4.4"></script>
+    <script src="app.js?v=1.4.5"></script>
 </body>
 </html>
