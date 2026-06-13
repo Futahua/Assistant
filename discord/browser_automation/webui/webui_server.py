@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import logging
 import os
@@ -213,6 +214,28 @@ HERMES_HOME = Path(os.environ.get(
 MEMORIES_DIR = HERMES_HOME / "memories"
 SKILLS_DIR = HERMES_HOME / "skills"
 NETWORK_STATE_FILE = WORKSPACE_ROOT / "discord" / "network_state.json"
+
+# Live bot-console log sources. Bots are launched detached (WMI Win32_Process),
+# so we cannot attach to their stdout pipes — instead we tail their log files
+# and stream new lines over the WebSocket. Each entry maps a bot key to the
+# candidate log paths, newest-mtime wins.
+BOT_LOG_SOURCES = {
+    "gateway": [
+        HERMES_HOME / "logs" / "gateway.log",
+        HERMES_HOME / "logs" / "gateway-stdio.log",
+    ],
+    "bridge": [
+        WORKSPACE_ROOT / "discord" / "discord-bridge" / "logs" / "server.log",
+        WORKSPACE_ROOT / "discord" / "discord-bridge" / "start_out.log",
+    ],
+    "openclaw": [
+        WORKSPACE_ROOT / "discord" / "discord-openclaw" / "openclaw.log",
+    ],
+}
+
+# Where browser-automation viewer frames are written before broadcast.
+BROWSER_FRAMES_DIR = (WORKSPACE_ROOT / "discord" / "browser_automation"
+                      / "downloads" / "automation_frames")
 MEMORY_FILES = {"MEMORY": MEMORIES_DIR / "MEMORY.md", "USER": MEMORIES_DIR / "USER.md"}
 MAX_MEMORY_FILE_BYTES = 512 * 1024
 
@@ -579,6 +602,235 @@ def get_bot_network_status():
     except Exception:
         pass
     return status
+
+
+BOT_RESTART_MAPPING = {
+    "gateway": "Gateway",
+    "bridge": "Bridge",
+    "openclaw": "OpenClaw",
+    "ocserver": "OCServer",
+    "all": "All",
+}
+
+
+def trigger_bot_restart(bot: str) -> tuple:
+    """Launch start_all.ps1 to (re)start a bot. Returns (ok, message).
+
+    Shared by the HTTP /api/bots/restart endpoint and the WS action trigger.
+    """
+    if not bot or not isinstance(bot, str):
+        return False, "Missing bot parameter"
+    mapped_bot = BOT_RESTART_MAPPING.get(bot.lower())
+    if not mapped_bot:
+        return False, (f"Invalid bot '{bot}'. Must be one of: "
+                       f"{list(BOT_RESTART_MAPPING.keys())}")
+    try:
+        import subprocess
+        script_path = str(WORKSPACE_ROOT / "discord" / "discord-bridge" / "start_all.ps1")
+        cmd = [
+            "powershell.exe", "-NoProfile",
+            "-ExecutionPolicy", "Bypass",
+            "-File", script_path,
+            "-Bot", mapped_bot,
+        ]
+        # DETACHED_PROCESS = 0x00000008, CREATE_NO_WINDOW = 0x08000000
+        subprocess.Popen(cmd, creationflags=0x00000008 | 0x08000000, close_fds=True)
+        return True, f"Restart initiated for {mapped_bot}"
+    except Exception as e:
+        logger.exception("Failed to restart bot")
+        return False, f"Failed to initiate restart: {e}"
+
+
+# ---------------------------------------------------------------------------
+# Bot Network Consolidation (Task 7)
+#   1. Live bot consoles  — tail each bot's log file, stream new lines over WS.
+#   2. Automation viewer  — capture the active Playwright page, push as base64.
+#   3. Action triggers    — restart a bot / capture a frame on demand.
+# ---------------------------------------------------------------------------
+
+# Per-bot read offsets for the tailer + a small ring buffer so freshly connected
+# clients get the recent backlog without re-reading entire log files.
+_bot_log_offsets: dict[str, int] = {}
+_bot_console_ring: dict[str, list] = {}
+_CONSOLE_RING_MAX = 200
+
+
+def _resolve_bot_log(bot: str) -> Path | None:
+    """Pick the most recently modified existing log file for a bot."""
+    best, best_mtime = None, -1.0
+    for cand in BOT_LOG_SOURCES.get(bot, []):
+        try:
+            if cand.is_file():
+                mt = cand.stat().st_mtime
+                if mt > best_mtime:
+                    best, best_mtime = cand, mt
+        except OSError:
+            continue
+    return best
+
+
+def _read_new_log_lines(bot: str, max_bytes: int = 64 * 1024) -> list:
+    """Return new lines appended to a bot's log since the last read.
+
+    Handles truncation/rotation (offset reset) gracefully. Returns at most a
+    bounded slice so a huge first read can't flood the socket.
+    """
+    path = _resolve_bot_log(bot)
+    if not path:
+        return []
+    key = str(path)
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return []
+
+    prev = _bot_log_offsets.get(key)
+    partial_first = False
+    if prev is None:
+        # First sight of this file: start near the tail so we don't replay
+        # the whole history, but show a little recent context.
+        prev = max(0, size - max_bytes)
+        # When we seek into the middle of the file, the first line (and possibly
+        # the first multi-byte char) is likely a fragment — drop it.
+        partial_first = prev > 0
+    elif size < prev:
+        # File was truncated/rotated — restart from the beginning.
+        prev = 0
+
+    if size <= prev:
+        _bot_log_offsets[key] = size
+        return []
+
+    try:
+        with open(path, "rb") as f:
+            f.seek(prev)
+            chunk = f.read(size - prev)
+    except OSError:
+        return []
+    _bot_log_offsets[key] = size
+
+    # Drop a leading partial line/char fragment from a mid-file first read.
+    if partial_first:
+        nl = chunk.find(b"\n")
+        chunk = chunk[nl + 1:] if nl != -1 else b""
+
+    text = chunk.decode("utf-8", errors="replace")
+    lines = [ln.rstrip("\r") for ln in text.split("\n") if ln.strip()]
+    return lines[-_CONSOLE_RING_MAX:]
+
+
+def _push_console_ring(bot: str, lines: list) -> None:
+    ring = _bot_console_ring.setdefault(bot, [])
+    ring.extend(lines)
+    if len(ring) > _CONSOLE_RING_MAX:
+        del ring[:-_CONSOLE_RING_MAX]
+
+
+def console_snapshot() -> dict:
+    """Recent buffered console lines per bot, for newly connected clients."""
+    return {bot: list(lines) for bot, lines in _bot_console_ring.items()}
+
+
+async def bot_console_tail_loop(poll_interval: float = 1.5) -> None:
+    """Background task: poll bot log files and broadcast newly appended lines."""
+    # Prime offsets so the first iteration only emits a small recent tail.
+    while True:
+        try:
+            for bot in BOT_LOG_SOURCES:
+                lines = _read_new_log_lines(bot)
+                if lines:
+                    _push_console_ring(bot, lines)
+                    await broadcast({
+                        "type": "bot_console",
+                        "bot": bot,
+                        "lines": lines,
+                    })
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.debug("console tail iteration failed: %s", e)
+        await asyncio.sleep(poll_interval)
+
+
+async def capture_browser_frame(provider: str | None = None) -> dict:
+    """Screenshot the active automation page and return a base64 data URL.
+
+    Best-effort: returns {"ok": False, "error": ...} if no live page exists.
+    """
+    mgr = shared_browser_mgr
+    if mgr is None:
+        return {"ok": False, "error": "Browser manager not running."}
+
+    # Choose a page: explicit provider → that provider's page; else the agent
+    # page (used by /web-do); else any open provider page.
+    page = None
+    chosen = provider
+    try:
+        pages = getattr(mgr, "pages", {}) or {}
+        if provider and provider in pages and not pages[provider].is_closed():
+            page = pages[provider]
+        elif getattr(mgr, "_agent_page", None) is not None and not mgr._agent_page.is_closed():
+            page, chosen = mgr._agent_page, "agent"
+        else:
+            for prov, pg in pages.items():
+                try:
+                    if not pg.is_closed():
+                        page, chosen = pg, prov
+                        break
+                except Exception:
+                    continue
+    except Exception as e:
+        return {"ok": False, "error": f"Could not select a page: {e}"}
+
+    if page is None:
+        return {"ok": False, "error": "No active browser page to capture."}
+
+    try:
+        png = await page.screenshot(type="png", full_page=False)
+    except Exception as e:
+        return {"ok": False, "error": f"Screenshot failed: {e}"}
+
+    # Persist a copy for debugging, then return inline base64.
+    try:
+        BROWSER_FRAMES_DIR.mkdir(parents=True, exist_ok=True)
+        frame_path = BROWSER_FRAMES_DIR / f"frame_{chosen}_{int(_time.time())}.png"
+        frame_path.write_bytes(png)
+    except OSError:
+        pass
+
+    b64 = base64.b64encode(png).decode("ascii")
+    url = ""
+    try:
+        url = page.url
+    except Exception:
+        pass
+    return {
+        "ok": True,
+        "provider": chosen,
+        "dataUrl": f"data:image/png;base64,{b64}",
+        "url": url,
+        "ts": _time.time(),
+    }
+
+
+async def broadcast_browser_frame(provider: str | None = None) -> dict:
+    """Capture a frame and broadcast it to all clients. Returns the result."""
+    result = await capture_browser_frame(provider)
+    if result.get("ok"):
+        await broadcast({
+            "type": "browser_frame",
+            "provider": result.get("provider"),
+            "dataUrl": result["dataUrl"],
+            "url": result.get("url", ""),
+            "ts": result.get("ts"),
+        })
+    else:
+        await broadcast({
+            "type": "browser_frame_error",
+            "message": result.get("error", "Capture failed."),
+        })
+    return result
+
 
 # Context caching
 _HERMES_CTX = {"text": None, "mem_mtime": 0, "user_mtime": 0, "ts": 0}
@@ -1257,35 +1509,11 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
             self._send_json(400, {"error": "Missing bot parameter"})
             return
 
-        bot_mapping = {
-            "gateway": "Gateway",
-            "bridge": "Bridge",
-            "openclaw": "OpenClaw",
-            "ocserver": "OCServer",
-            "all": "All"
-        }
-
-        mapped_bot = bot_mapping.get(bot.lower())
-        if not mapped_bot:
-            self._send_json(400, {"error": f"Invalid bot '{bot}'. Must be one of: {list(bot_mapping.keys())}"})
-            return
-
-        try:
-            import subprocess
-            script_path = str(WORKSPACE_ROOT / "discord" / "discord-bridge" / "start_all.ps1")
-            cmd = [
-                "powershell.exe",
-                "-NoProfile",
-                "-ExecutionPolicy", "Bypass",
-                "-File", script_path,
-                "-Bot", mapped_bot
-            ]
-            # DETACHED_PROCESS = 0x00000008, CREATE_NO_WINDOW = 0x08000000
-            subprocess.Popen(cmd, creationflags=0x00000008 | 0x08000000, close_fds=True)
-            self._send_json(200, {"status": "ok", "message": f"Restart initiated for {mapped_bot}"})
-        except Exception as e:
-            logger.exception("Failed to restart bot")
-            self._send_json(500, {"error": f"Failed to initiate restart: {e}"})
+        ok, detail = trigger_bot_restart(bot)
+        if ok:
+            self._send_json(200, {"status": "ok", "message": detail})
+        else:
+            self._send_json(400, {"error": detail})
 
     def _handle_memories_post(self):
         try:
@@ -1469,11 +1697,12 @@ async def ws_handler(websocket):
     clients.add(websocket)
     logger.info(f"WebSocket client connected. Total clients: {len(clients)}")
 
-    # Sync current state to newly connected client
+    # Sync current state + recent bot-console backlog to the new client.
     try:
         await websocket.send(json.dumps({
             "type": "sync",
-            "state": last_state
+            "state": last_state,
+            "consoles": console_snapshot(),
         }))
 
         async for message in websocket:
@@ -1501,6 +1730,30 @@ async def ws_handler(websocket):
 
             elif msg_type == "stop":
                 await handle_stop_request()
+
+            # ── Bot Network Consolidation action triggers (Task 7) ──────────
+            elif msg_type == "capture_browser":
+                # Snapshot the active automation page and broadcast the frame.
+                await broadcast_browser_frame(data.get("provider"))
+
+            elif msg_type == "restart_bot":
+                # Reuse the existing restart pathway (validates the bot key).
+                bot = (data.get("bot") or "").lower()
+                ok, detail = trigger_bot_restart(bot)
+                await broadcast({
+                    "type": "action_result",
+                    "action": "restart_bot",
+                    "bot": bot,
+                    "ok": ok,
+                    "message": detail,
+                })
+
+            elif msg_type == "get_consoles":
+                # Re-send the buffered console backlog on demand.
+                await websocket.send(json.dumps({
+                    "type": "consoles_snapshot",
+                    "consoles": console_snapshot(),
+                }))
 
     except websockets.exceptions.ConnectionClosed:
         pass
@@ -1568,14 +1821,22 @@ def extract_file_outputs(answer: str, extra_paths=None) -> list:
             p = Path(cand).resolve()
             if not p.is_file():
                 continue
-            rel = p.relative_to(WORKSPACE_ROOT)
+            try:
+                # Prefer a workspace-relative path when the file lives inside it.
+                rel = p.relative_to(WORKSPACE_ROOT)
+                path_str = str(rel).replace("\\", "/")
+            except ValueError:
+                # File is on a different drive / outside WORKSPACE_ROOT (e.g.
+                # C:/ while the workspace is on D:/). /api/download accepts
+                # absolute paths, so fall back to the absolute path instead of
+                # dropping the file entirely.
+                path_str = str(p).replace("\\", "/")
         except (OSError, ValueError):
             continue
-        rel_str = str(rel).replace("\\", "/")
-        if rel_str in seen:
+        if path_str in seen:
             continue
-        seen.add(rel_str)
-        files.append({"name": p.name, "path": rel_str})
+        seen.add(path_str)
+        files.append({"name": p.name, "path": path_str})
     return files
 
 
@@ -1788,7 +2049,17 @@ async def run_single_bot_turn(prompt: str, research_mode: bool = True,
         from ..browser_manager import BrowserManager
         browser_mgr = BrowserManager()
 
-    effective_prompt = context_prompt or prompt
+    # clean_prompt = conversation context + the user's question, WITHOUT the
+    # system identity or the 14k-char Hermes header. The research planner,
+    # search terms, and interactive browsing run on this so they stay focused
+    # on the user's actual question (see "Research Mode context leakage" fix).
+    clean_prompt = context_prompt or prompt
+
+    # effective_prompt = clean_prompt with the persona + Hermes context baked
+    # in. The direct/non-research paths (greeting, file query, research-off)
+    # query providers without a planner, so they use this prepended form.
+    hermes_ctx = ""
+    effective_prompt = clean_prompt
     if system_prompt:
         effective_prompt = f"[System Identity: {system_prompt}]\n\n{effective_prompt}"
 
@@ -1929,7 +2200,16 @@ async def run_single_bot_turn(prompt: str, research_mode: bool = True,
             })
             return ""
 
-    runtime = AgentRuntime(browser_mgr, model_name=model_name, research_mode=research_mode)
+    # Pass persona + Hermes context to the runtime so it injects them ONLY into
+    # downstream sub-queries (web-LLM calls + final synthesis) — keeping the
+    # planner/search loop clean. The runtime itself runs on clean_prompt below.
+    runtime = AgentRuntime(
+        browser_mgr,
+        model_name=model_name,
+        research_mode=research_mode,
+        system_prompt=system_prompt,
+        hermes_ctx=hermes_ctx,
+    )
 
     step_start_times = {}
 
@@ -1973,11 +2253,19 @@ async def run_single_bot_turn(prompt: str, research_mode: bool = True,
             "state": last_state
         })
 
+        # Auto-push a browser-automation frame when a browser-touching step runs,
+        # so the Automation Viewer updates live without a manual capture.
+        if intent_label in ("BROWSE", "CALL_PROVIDER"):
+            try:
+                await broadcast_browser_frame()
+            except Exception:
+                pass
+
     try:
         last_state["logs"].append(f"Starting task (Research Mode: {'ON' if research_mode else 'OFF'}, Bot: {bot_cfg['name'].upper()}) for: '{prompt}'")
         await broadcast({"type": "state", "state": last_state})
 
-        answer = await runtime.run(effective_prompt, progress_callback=progress_callback)
+        answer = await runtime.run(clean_prompt, progress_callback=progress_callback)
 
         now = asyncio.get_running_loop().time()
         for step_name, step_data in list(last_state["steps"].items()):
@@ -2275,8 +2563,16 @@ async def start_webui_server(browser_mgr_instance=None):
     http_thread = threading.Thread(target=run_http_server, daemon=True)
     http_thread.start()
 
-    # 2. Start WebSocket Server
-    async with websockets.serve(ws_handler, "0.0.0.0", WS_PORT):
-        logger.info(f"Web UI WebSocket Server running on ws://0.0.0.0:{WS_PORT}")
-        # Keep running
-        await asyncio.Future()
+    # 2. Start the live bot-console tailer (streams bot log lines over WS).
+    console_task = asyncio.create_task(bot_console_tail_loop())
+
+    # 3. Start WebSocket Server
+    try:
+        async with websockets.serve(ws_handler, "0.0.0.0", WS_PORT):
+            logger.info(f"Web UI WebSocket Server running on ws://0.0.0.0:{WS_PORT}")
+            # Keep running
+            await asyncio.Future()
+    finally:
+        console_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await console_task
