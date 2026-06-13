@@ -4,8 +4,8 @@
   "description": "Mobile & Desktop UI Dashboard for Research Assistant Bot Stack",
   "start_url": "./index.html",
   "display": "standalone",
-  "background_color": "#121214",
-  "theme_color": "#121214",
+  "background_color": "#f0ead8",
+  "theme_color": "#f0ead8",
   "orientation": "any",
   "icons": [
     {

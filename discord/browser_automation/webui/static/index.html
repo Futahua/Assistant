@@ -2,49 +2,108 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>Research Assistant Dashboard</title>
-    <link rel="stylesheet" href="style.css?v=1.1.0">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Lora:ital@0;1&family=Space+Grotesk:wght@500;700&family=DM+Sans:wght@500;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=1.4.3">
     <link rel="manifest" href="manifest.json">
-    <meta name="theme-color" content="#121214">
+    <meta name="theme-color" content="#f0ead8">
+    <script src="https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/highlight.js@11/lib/common.min.js"></script>
+    <link id="hljs-light" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11/styles/github.min.css">
+    <link id="hljs-dark" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11/styles/github-dark.min.css" disabled>
 </head>
 <body>
+    <script>
+        // Inline FOUC theme initialization script
+        (function() {
+            try {
+                const settings = JSON.parse(localStorage.getItem('webui_settings') || '{}');
+                let theme = settings.theme;
+                if (!theme) {
+                    theme = (settings.lightTheme === true) ? 'light' : 'dark';
+                }
+                if (theme === 'dark') {
+                    document.body.classList.add('dark-mode');
+                } else {
+                    document.body.classList.remove('dark-mode');
+                }
+            } catch (e) {}
+        })();
+    </script>
     <div class="app-container">
         <!-- Sidebar (History & Sessions) -->
         <aside class="sidebar collapsed" id="sidebar">
-            <div class="sidebar-header">
-                <h2>Research History</h2>
-                <div style="display: flex; gap: 8px; align-items: center;">
-                    <button class="icon-btn new-chat-btn" id="new-chat-btn" aria-label="New chat" style="font-size: 1.2rem; cursor: pointer; background: none; border: none; color: var(--text-primary);">＋</button>
-                    <button class="icon-btn close-sidebar-btn" id="close-sidebar-btn" aria-label="Close sidebar">✕</button>
+            <div class="rainbow-strip"></div>
+            <div class="padded-panel-content">
+                <div class="section-tag">[TAG_RESEARCH_LOG]</div>
+                <div class="sidebar-header" style="padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1.5px solid var(--ink-black);">
+                    <h2 style="font-family: var(--font-serif); font-weight: 900; margin: 0; font-size: 1.2rem;">Research History</h2>
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                        <button class="icon-btn new-chat-btn" id="new-chat-btn" aria-label="New chat" style="font-size: 1.2rem; cursor: pointer; background: none; border: none; color: var(--text-primary);">＋</button>
+                        <button class="icon-btn close-sidebar-btn" id="close-sidebar-btn" aria-label="Close sidebar">✕</button>
+                    </div>
                 </div>
-            </div>
-            <div class="history-list" id="history-list">
-                <!-- History items populated dynamically -->
+                <div class="history-list specimen-cards-container" id="history-list" style="flex: 1; overflow-y: auto;">
+                    <!-- History items populated dynamically -->
+                </div>
+                <div style="padding-top: 12px; margin-top: auto; border-top: 1.5px solid var(--ink-black);">
+                    <div class="cell-annotation">STORAGE OCCUPIED</div>
+                    <div class="status-gauge-bar" style="margin-top: 4px;">
+                        <div class="status-gauge-fill" id="storage-gauge-fill" style="width: 0%;"></div>
+                    </div>
+                </div>
             </div>
         </aside>
 
         <!-- Main Workspace (Split pane grid on PC) -->
         <main class="main-workspace">
             <!-- Top Navbar -->
-            <header class="navbar">
-                <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open history">☰</button>
-                <div class="nav-title">
-                    <h1>Research Assistant</h1>
-                    <span class="status-indicator offline" id="status-indicator">Offline</span>
+            <header class="navbar header-banner">
+                <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open history" style="background:none; border:none; cursor:pointer;">
+                    <svg class="hamburger-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="3" y1="12" x2="21" y2="12"></line>
+                        <line x1="3" y1="6" x2="21" y2="6"></line>
+                        <line x1="3" y1="18" x2="21" y2="18"></line>
+                    </svg>
+                </button>
+                <div class="nav-title stencil-title">
+                    <span id="nav-title-text">RESEARCH_ASSISTANT</span> <span class="stencil-outline" style="color: var(--dusty-rose)">[TRI_AGENT_V3]</span>
                 </div>
-                <div class="nav-actions">
-                    <div class="toggle-container">
-                        <span class="toggle-label">Research Mode</span>
+                <div class="nav-actions" style="display:flex; gap:12px; align-items:center;">
+                    <button class="icon-btn settings-btn" id="settings-btn" aria-label="Open settings" style="background:none; border:none; cursor:pointer;">
+                        <svg class="globe-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <circle cx="12" cy="12" r="9"></circle>
+                            <path d="M3 12h18"></path>
+                            <path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"></path>
+                        </svg>
+                    </button>
+                    <button class="icon-btn files-toggle-btn" id="files-toggle-btn" aria-label="Toggle explorer" style="background:none; border:none; cursor:pointer;">
+                        <svg class="folder-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                        </svg>
+                    </button>
+                    <div class="toggle-container" style="margin-right:0;">
+                        <span class="toggle-label">Research</span>
                         <label class="switch">
                             <input type="checkbox" id="research-toggle" checked>
                             <span class="slider"></span>
                         </label>
                     </div>
-                    <button class="btn btn-danger hidden" id="stop-btn">✕ Stop Agent</button>
-                    <button class="icon-btn files-toggle-btn" id="files-toggle-btn" aria-label="Toggle explorer">📁</button>
+                    <button class="zine-action-pill" id="theme-toggle" style="font-family:var(--font-mono); font-size:9.5px; font-weight:bold;">SOOT_INK</button>
+                    <span id="header-clock" style="font-family:var(--font-mono); font-size:11px; margin-left:4px;">00:00:00</span>
+                    <span class="neon-dot blinking" id="live-dot" style="margin-left:4px;"></span>
                 </div>
             </header>
+            
+            <!-- Mobile View Tab Navigation Bar -->
+            <nav class="mobile-tab-nav" id="mobile-tab-nav">
+                <button class="mobile-tab" data-view="archive">[ .DAT ] ARCHIVE</button>
+                <button class="mobile-tab active" data-view="workspace">[ .CHAT ] WORKSPACE</button>
+                <button class="mobile-tab" data-view="diag">[ .DIAG ] PROFILE</button>
+            </nav>
 
             <div class="workspace-content">
                 <!-- Chat Panel -->
@@ -57,75 +116,226 @@
                         </div>
                     </div>
 
-                    <!-- Scaffolding starter prompts -->
-                    <div class="scaffolding-chips" id="scaffolding-chips">
-                        <button class="chip" data-prompt="tìm tin tài chính Mỹ hôm nay, hỏi gemini phân tích thành file csv, trả lời bằng tiếng Việt">US Financial CSV (VN)</button>
-                        <button class="chip" data-prompt="search for today's AI news, extract the top result, and summarize it">Today's AI Summary</button>
-                        <button class="chip" data-prompt="hỏi gemini định nghĩa của kinh tế vĩ mô">Kinh Tế Vĩ Mô Definition</button>
-                    </div>
+
 
                     <!-- Floating Chat Input -->
-                    <footer class="chat-input-container">
-                        <form class="chat-input-form" id="chat-input-form" autocomplete="off">
-                            <textarea class="chat-input" id="chat-input" placeholder="Ask the agent anything..." rows="1" required></textarea>
-                            <button class="send-btn" id="send-btn" type="submit" aria-label="Send query">➔</button>
+                    <footer class="chat-input-form-block" id="chat-input-container">
+                        <div class="file-badges hidden" id="file-badges"></div>
+                        <form class="chat-input-row" id="chat-input-form" autocomplete="off">
+                            <button class="icon-btn attach-btn" id="attach-btn" type="button" aria-label="Attach files" style="background:none; border:none; padding: 0 14px; cursor:pointer; font-size:1.1rem; border-right:2px solid var(--ink-black);">📎</button>
+                            <input type="file" id="file-input" multiple hidden>
+                            <select id="chat-channel-select" class="chat-channel-select zine-native-select" aria-label="Select channel" data-zine-dropdown="up">
+                                <option value="common">[COMMON]</option>
+                                <option value="gateway">[@MINKOOK]</option>
+                                <option value="openclaw">[@FASHION]</option>
+                                <option value="bridge">[@BRIDGE]</option>
+                            </select>
+                            <textarea class="chat-interactive-input" id="chat-input" placeholder="Ask the agent anything..." rows="1" required></textarea>
+                            <button class="execute-input-btn" id="send-btn" type="submit" aria-label="Send query" title="Send query">EXECUTE</button>
                         </form>
                     </footer>
                 </section>
 
-                <!-- Operations Panel (Task board + File explorer) -->
+                <!-- Operations Panel (File explorer & Diagnostics) -->
                 <section class="panel ops-panel collapsed" id="ops-panel">
-                    <div class="panel-header">
-                        <h2>Agent Operations</h2>
-                        <button class="icon-btn close-ops-btn" id="close-ops-btn">✕</button>
-                    </div>
-                    
-                    <div class="ops-content">
-                        <!-- Task Board -->
-                        <div class="ops-section task-board-section">
-                            <h3>Task Board</h3>
-                            <div class="task-board" id="task-board">
-                                <!-- Step timing cards will render here -->
-                                <div class="empty-state">No active query running.</div>
+                    <div class="rainbow-strip"></div>
+                    <div class="padded-panel-content" style="overflow-y:auto; flex:1;">
+                        <div class="panel-header" style="padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1.5px solid var(--ink-black); display:flex; justify-content:space-between; align-items:center;">
+                            <h2 style="font-family: var(--font-serif); font-weight: 900; margin: 0; font-size: 1.2rem;">File Explorer</h2>
+                            <button class="icon-btn close-ops-btn" id="close-ops-btn" style="background:none; border:none; font-size:1.1rem; cursor:pointer;">✕</button>
+                        </div>
+
+                        <div class="ops-content">
+                            <!-- Bounded Workspace File Explorer -->
+                            <div class="ops-section explorer-section" style="margin-top: 0; padding-top: 0; border-top: none;">
+                                <div class="breadcrumbs" id="breadcrumbs">
+                                    <span class="breadcrumb-item" data-path="">This PC</span>
+                                </div>
+                                <div class="file-list-container" style="max-height: 250px; overflow-y: auto;">
+                                    <ul class="file-list" id="file-list">
+                                        <!-- File list elements rendered here -->
+                                    </ul>
+                                </div>
                             </div>
                         </div>
 
-                        <!-- Collapsible Logs (Chain of Thought) -->
-                        <div class="ops-section logs-section">
-                            <details class="logs-details" id="logs-details">
-                                <summary>Chain of Thought (Reasoning Logs)</summary>
-                                <pre class="logs-console" id="logs-console">Console idle...</pre>
-                            </details>
-                        </div>
-
-                        <!-- Bounded Workspace File Explorer -->
-                        <div class="ops-section explorer-section">
-                            <h3>Workspace Files</h3>
-                            <div class="breadcrumbs" id="breadcrumbs">
-                                <span class="breadcrumb-item" data-path="">Workspace</span>
+                        <!-- Bot Network + customization (right rail on desktop, DIAG tab on mobile) -->
+                        <div class="diagnostics-section" style="border-top: 1.5px solid var(--ink-black); margin-top: 15px; padding-top: 15px;">
+                            <div class="section-tag">[BOT_NETWORK]</div>
+                            <div id="diag-bot-network-status">
+                                <!-- Rendered dynamically -->
                             </div>
-                            <div class="file-list-container">
-                                <ul class="file-list" id="file-list">
-                                    <!-- File list elements rendered here -->
-                                </ul>
+
+                            <!-- Bot identity + model customization (name, pfp, model, provider) -->
+                            <div class="section-tag" style="margin-top: 18px;">[BOT_CUSTOMIZATION]</div>
+                            <div id="rail-bot-config-editor"></div>
+
+                            <!-- Generative art canvas (interactive botanical specimen) -->
+                            <div class="section-tag" style="margin-top: 18px;">[SPECIMEN_CANVAS]</div>
+                            <div class="art-canvas-wrapper" id="art-canvas-wrapper" title="Tap to mutate the specimen">
+                                <div class="sketch-grid-lines"></div>
+                                <div class="sketch-circle-alignment"></div>
+                                <svg class="plant-vector-graphic" id="art-plant-svg" viewBox="0 0 100 100" fill="none" stroke="var(--ink-black)" stroke-width="1.5">
+                                    <path d="M50 95 V25" stroke-dasharray="2 2" />
+                                    <path d="M50 75 Q30 60 20 45 Q40 45 50 65" fill="none" />
+                                    <path d="M50 60 Q70 45 80 30 Q60 30 50 50" fill="none" />
+                                    <path d="M50 45 Q35 30 25 15 Q45 20 50 35" fill="none" />
+                                    <circle cx="50" cy="20" r="4" fill="var(--dusty-rose)" />
+                                    <circle cx="20" cy="45" r="2" fill="var(--turmeric-saffron)" />
+                                    <circle cx="80" cy="30" r="2" fill="var(--turmeric-saffron)" />
+                                </svg>
+                                <span class="art-canvas-tag art-canvas-tag-bl" id="art-coord-tag">COORD: 45.2/88.1</span>
+                                <span class="art-canvas-tag art-canvas-tag-tr">GROW: TAP ✶</span>
                             </div>
                         </div>
                     </div>
                 </section>
             </div>
         </main>
+        
+        <!-- Status Footer Bar -->
+        <footer class="status-footer-bar">
+            <div class="footer-section">
+                <span class="neon-dot blinking" id="ws-indicator" style="background-color: var(--olive-green);"></span>
+                <span id="ws-status-text">SECURE DIRECTORY CONNECTED</span>
+                <span style="margin-left: 10px;" id="footer-convo-count" class="hidden-mobile">CONVERSATIONS: 0 ITEMS ACTIVE</span>
+            </div>
+            <div class="footer-section">
+                <span>ZINE_MATRIX_GRID_LOCK: S-M778 // PIN_AUTH: ON</span>
+            </div>
+        </footer>
     </div>
 
-    <!-- PWA Service Worker Registration -->
+    <!-- Settings Modal -->
+    <div class="settings-overlay hidden" id="settings-overlay">
+        <div class="settings-panel">
+            <div class="settings-header">
+                <h2>Settings</h2>
+                <button class="icon-btn" id="close-settings-btn" aria-label="Close settings">✕</button>
+            </div>
+            <div class="settings-tabs" role="tablist">
+                <button class="settings-tab active" data-tab="general">General</button>
+                <button class="settings-tab" data-tab="user">User Profile</button>
+                <button class="settings-tab" data-tab="memory">System Learnings</button>
+                <button class="settings-tab" data-tab="skills">Skills</button>
+                <button class="settings-tab" data-tab="bots">Bot Network</button>
+            </div>
+            <div class="settings-body">
+                <div class="settings-tab-pane active" id="tab-general">
+                    <div class="settings-row">
+                        <span>Light theme</span>
+                        <label class="switch">
+                            <input type="checkbox" id="setting-theme">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                    <div class="settings-row">
+                        <span>Research Mode on by default</span>
+                        <label class="switch">
+                            <input type="checkbox" id="setting-research-default">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                    <div class="settings-row">
+                        <span>Hermes context injection</span>
+                        <label class="switch">
+                            <input type="checkbox" id="setting-inject-context">
+                            <span class="slider"></span>
+                        </label>
+                    </div>
+                    <div class="settings-row settings-col">
+                        <span>App Display Name</span>
+                        <input type="text" class="settings-input" id="setting-app-name" placeholder="RESEARCH_ASSISTANT">
+                    </div>
+                    <div class="settings-row settings-col">
+                        <span>Provider priority (comma-separated)</span>
+                        <input type="text" class="settings-input" id="setting-provider-priority" placeholder="gemini, chatgpt, claude, deepseek">
+                    </div>
+                </div>
+                <div class="settings-tab-pane" id="tab-user">
+                    <div class="memory-editor" id="memory-editor-USER"></div>
+                </div>
+                <div class="settings-tab-pane" id="tab-memory">
+                    <div class="memory-editor" id="memory-editor-MEMORY"></div>
+                </div>
+                <div class="settings-tab-pane" id="tab-skills">
+                    <input type="search" class="settings-input" id="skills-search" placeholder="Filter skills…">
+                    <div id="skills-catalog"></div>
+                </div>
+                <div class="settings-tab-pane" id="tab-bots">
+                    <p style="font-family:var(--font-mono); font-size:11px; opacity:0.75; margin-bottom:12px;">
+                        Bot status + name / photo / model customization now live in the
+                        <strong>[ .DIAG ] PROFILE</strong> panel (right rail). This tab shows the shared message bus.
+                    </p>
+                    <div class="section-tag">[MESSAGE_BUS]</div>
+                    <div class="bus-log-list" id="bus-log"></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Stale-asset update banner: surfaced when a new service worker is waiting -->
+    <div class="sw-update-banner hidden" id="sw-update-banner" role="status" aria-live="polite">
+        <span class="sw-update-text">⟳ NEW BUILD READY — accordion &amp; picker logic updated.</span>
+        <div class="sw-update-actions">
+            <button type="button" class="sw-update-reload" id="sw-update-reload">RELOAD NOW</button>
+            <button type="button" class="sw-update-dismiss" id="sw-update-dismiss" aria-label="Dismiss">✕</button>
+        </div>
+    </div>
+
+    <!-- PWA Service Worker Registration + update detection -->
     <script>
         if ('serviceWorker' in navigator) {
+            let refreshing = false;
+            // When the new worker takes control (after SKIP_WAITING), reload once.
+            navigator.serviceWorker.addEventListener('controllerchange', () => {
+                if (refreshing) return;
+                refreshing = true;
+                window.location.reload();
+            });
+
             window.addEventListener('load', () => {
                 navigator.serviceWorker.register('sw.js')
-                    .then(reg => console.log('ServiceWorker registered'))
+                    .then(reg => {
+                        const banner = document.getElementById('sw-update-banner');
+                        const reloadBtn = document.getElementById('sw-update-reload');
+                        const dismissBtn = document.getElementById('sw-update-dismiss');
+
+                        function showBanner(worker) {
+                            if (!banner || !worker) return;
+                            banner.classList.remove('hidden');
+                            if (reloadBtn) {
+                                reloadBtn.onclick = () => {
+                                    worker.postMessage({ type: 'SKIP_WAITING' });
+                                    reloadBtn.textContent = 'UPDATING…';
+                                    reloadBtn.disabled = true;
+                                };
+                            }
+                            if (dismissBtn) {
+                                dismissBtn.onclick = () => banner.classList.add('hidden');
+                            }
+                        }
+
+                        // A worker is already waiting (updated on a previous visit).
+                        if (reg.waiting && navigator.serviceWorker.controller) {
+                            showBanner(reg.waiting);
+                        }
+
+                        // A new worker started installing — watch for it to finish.
+                        reg.addEventListener('updatefound', () => {
+                            const newWorker = reg.installing;
+                            if (!newWorker) return;
+                            newWorker.addEventListener('statechange', () => {
+                                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                                    showBanner(newWorker);
+                                }
+                            });
+                        });
+                    })
                     .catch(err => console.log('ServiceWorker registration failed', err));
             });
         }
     </script>
-    <script src="app.js?v=1.1.0"></script>
+    <script src="app.js?v=1.4.3"></script>
 </body>
 </html>
