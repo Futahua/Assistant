@@ -50,7 +50,7 @@ $BotsConfig = @{
     }
     'Bridge'   = @{
         Name    = 'RoketPunchaBluu (Bridge)'
-        Pattern = 'discord-bridge\\main\.py'
+        Pattern = 'discord-bridge\\main\.py|(?<!openclaw.*)main\.py'
         CmdLine = "`"$VENV`" -u `"$BRIDGE_DIR\main.py`""
         WorkDir = $BRIDGE_DIR
     }

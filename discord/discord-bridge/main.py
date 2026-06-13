@@ -104,8 +104,11 @@ def save_persistent_session(session_id):
 # Hermes home — where memories and skills live
 HERMES_HOME = os.environ.get(
     "HERMES_HOME",
-    r"D:\LapSlop brotherhood\Programs\HermesAI\.hermes"
+    r"D:\LapSlop brotherhood\Programs\Assistant\HermesAI\.hermes"
 )
+
+if not os.path.isdir(HERMES_HOME):
+    print(f"!! HERMES_HOME does not exist: {HERMES_HOME} — context injection DISABLED", file=sys.stderr)
 
 if not DISCORD_BOT_TOKEN:
     print("Error: DISCORD_BOT_TOKEN not set.", file=sys.stderr)
@@ -1705,6 +1708,50 @@ async def slash_status_turn(interaction: discord.Interaction):
     )
 
 
+# ── Phase 4: command whitelist pre-hook + file-based message bus ─────────────
+# Safe, non-destructive commands pass straight through; anything else needs an
+# explicit `approve` reply in Discord (no reply within the timeout = deny).
+COMMAND_WHITELIST_PREFIXES = (
+    "git status", "git diff", "git log", "git show", "git branch",
+    "pytest", "python -m unittest", "node --check",
+    "dir", "ls", "echo", "whoami", "hostname",
+)
+COMMAND_APPROVAL_TIMEOUT = 120  # seconds
+
+BUS_DIR = Path(HERMES_HOME) / "bus"
+
+
+def is_command_whitelisted(cmd: str) -> bool:
+    c = " ".join(cmd.strip().lower().split())
+    return any(c == p or c.startswith(p + " ") for p in COMMAND_WHITELIST_PREFIXES)
+
+
+def write_bus_message(sender: str, recipient: str, status: str = "idle",
+                      task: str = "", output: str = ""):
+    """One JSON file per message in .hermes/bus/, written atomically so other
+    agents never read a partial file. Mirrors the Web UI's bus writer."""
+    try:
+        import tempfile as _tempfile
+        ts = time.time()
+        msg_id = f"{int(ts * 1000)}_{sender}"
+        BUS_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {"id": msg_id, "sender": sender, "recipient": recipient,
+                   "status": status, "task": task, "output": output, "ts": ts}
+        tmp_fd, tmp_path = _tempfile.mkstemp(dir=str(BUS_DIR), prefix=".bus_", suffix=".tmp")
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+                json.dump(payload, f, indent=2)
+            os.replace(tmp_path, BUS_DIR / f"{msg_id}.json")
+        except Exception:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+            raise
+        return msg_id
+    except Exception as e:
+        log(f"[Bus] write failed: {e}")
+        return None
+
+
 async def check_and_handle_relay(prompt: str, send_func, author_id: int, action: str = "prompt") -> bool:
     if not prompt.lower().startswith("antigravity "):
         return False
@@ -1726,6 +1773,35 @@ async def check_and_handle_relay(prompt: str, send_func, author_id: int, action:
             action = "new-chat"
         elif cmd_l in ["history", "transcript"]:
             action = "history"
+
+    # ── Phase 4 pre-hook: non-whitelisted commands need explicit approval ──
+    if action == "prompt" and not is_command_whitelisted(cmd):
+        write_bus_message("bridge", "user", status="busy",
+                          task=f"approval-request: {cmd[:200]}")
+        await send_func(
+            f"⚠️ **Command not on the whitelist:**\n```\n{cmd[:500]}\n```\n"
+            f"Reply `approve` within {COMMAND_APPROVAL_TIMEOUT}s to execute, or `deny` to cancel. "
+            f"(No reply = deny.)"
+        )
+
+        def _approval_check(m):
+            return m.author.id == author_id and m.content.strip().lower() in ("approve", "deny")
+
+        try:
+            reply = await client.wait_for("message", timeout=COMMAND_APPROVAL_TIMEOUT, check=_approval_check)
+        except asyncio.TimeoutError:
+            write_bus_message("bridge", "user", status="error",
+                              task=f"approval-request: {cmd[:200]}", output="denied: timeout")
+            await send_func("❌ **Denied** (no approval within the time limit). Command not executed.")
+            return True
+        if reply.content.strip().lower() != "approve":
+            write_bus_message("bridge", "user", status="error",
+                              task=f"approval-request: {cmd[:200]}", output="denied: by user")
+            await send_func("❌ **Denied.** Command not executed.")
+            return True
+        write_bus_message("bridge", "user", status="done",
+                          task=f"approval-request: {cmd[:200]}", output="approved: executing")
+        await send_func("✅ Approved — executing.")
 
     req_id = str(time.time())
     _last_seen_in_id = None

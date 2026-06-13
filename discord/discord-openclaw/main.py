@@ -44,7 +44,9 @@ if CONFIG_CACHE_FILE.exists():
         pass
 
 IM_MINKOOK_ID = 1497085263288074350
-HERMES_HOME = Path(os.getenv("HERMES_HOME", r"D:\LapSlop brotherhood\Programs\HermesAI\.hermes"))
+HERMES_HOME = Path(os.getenv("HERMES_HOME", r"D:\LapSlop brotherhood\Programs\Assistant\HermesAI\.hermes"))
+if not HERMES_HOME.is_dir():
+    print(f"!! HERMES_HOME does not exist: {HERMES_HOME} — context injection DISABLED", file=sys.stderr)
 MEMORY_FILE = HERMES_HOME / "memories" / "MEMORY.md"
 USER_FILE = HERMES_HOME / "memories" / "USER.md"
 SKILLS_DIR = HERMES_HOME / "skills"

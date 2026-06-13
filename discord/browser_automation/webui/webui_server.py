@@ -3,17 +3,26 @@ import json
 import logging
 import os
 import re
+import secrets
+import threading
 import urllib.parse
+from http import cookies as http_cookies
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-import threading
+import time as _time
+import random
+import tempfile
+import shutil
+import contextlib
+
 import websockets
 
 logger = logging.getLogger(__name__)
 
-# Bounded root path for file explorer
-WORKSPACE_ROOT = Path("D:/LapSlop brotherhood/Programs/Assistant").resolve()
+# Bounded root path for file explorer (repo root, derived from this file's location)
+WORKSPACE_ROOT = Path(__file__).resolve().parents[3]
 STATIC_DIR = Path(__file__).parent / "static"
+UPLOAD_DIR = WORKSPACE_ROOT / "discord" / "browser_automation" / "downloads" / "uploads"
 
 # Global lock/state for active query concurrency
 active_query_task = None
@@ -22,18 +31,784 @@ clients = set()
 last_state = {"step": "idle", "steps": {}, "logs": []}
 shared_browser_mgr = None
 
+# OpenClaw environment helper
+def load_openclaw_config() -> dict:
+    env_path = WORKSPACE_ROOT / "discord" / "discord-openclaw" / ".env"
+    config = {}
+    if env_path.exists():
+        try:
+            with open(env_path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line or line.startswith("#"):
+                        continue
+                    if "=" in line:
+                        k, v = line.split("=", 1)
+                        config[k.strip()] = v.strip()
+        except Exception as e:
+            logger.error(f"Failed to read OpenClaw .env: {e}")
+    return config
+
+
+# ---------------------------------------------------------------------------
+# Direct OpenAI-compatible provider presets (Cerebras / OpenRouter / custom).
+# The Bot Customization Editor persists overrides into bot_config.json; the
+# resolver below falls back to OpenClaw's .env so the legacy path keeps working.
+# ---------------------------------------------------------------------------
+DIRECT_PROVIDER_PRESETS = {
+    "cerebras": {
+        "label": "Cerebras",
+        "base_url": "https://api.cerebras.ai/v1",
+        "env_key": "CEREBRAS_API_KEY",
+        "default_model": "gpt-oss-120b",
+    },
+    "openrouter": {
+        "label": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "env_key": "OPENROUTER_API_KEY",
+        "default_model": "meta-llama/llama-3.1-8b-instruct",
+    },
+}
+
+
+def resolve_direct_provider(provider: str | None = None) -> dict:
+    """Resolve the effective direct-inference provider settings.
+
+    Precedence: persisted bot_config.json override (for the openclaw bot) →
+    OpenClaw .env → preset defaults. Returns api_key/model/base_url/provider.
+    """
+    cfg = load_bot_config()
+    oc_override = (cfg.get("bots", {}) or {}).get("openclaw", {}) or {}
+    env = load_openclaw_config()
+
+    # If no explicit provider, infer it from the selected model's prefix
+    # (e.g. "openrouter/…" → openrouter) before falling back to cerebras.
+    override_model = (oc_override.get("model") or "").strip()
+    inferred = ""
+    if "/" in override_model:
+        head = override_model.split("/", 1)[0].lower()
+        if head in DIRECT_PROVIDER_PRESETS:
+            inferred = head
+
+    provider = (provider or oc_override.get("provider") or inferred or "cerebras").strip().lower()
+    preset = DIRECT_PROVIDER_PRESETS.get(provider, DIRECT_PROVIDER_PRESETS["cerebras"])
+
+    # API key: explicit override → provider-specific .env key → legacy CEREBRAS key
+    api_key = (
+        (oc_override.get("apiKey") or "").strip()
+        or env.get(preset["env_key"], "").strip()
+        or (env.get("CEREBRAS_API_KEY", "").strip() if provider == "cerebras" else "")
+    )
+    base_url = (
+        (oc_override.get("baseUrl") or "").strip()
+        or (env.get("CEREBRAS_BASE_URL", "").strip() if provider == "cerebras" else "")
+        or preset["base_url"]
+    )
+    model = (
+        (oc_override.get("model") or "").strip()
+        or (env.get("CEREBRAS_MODEL", "").strip() if provider == "cerebras" else "")
+        or preset["default_model"]
+    )
+    # Editor stores models with a provider prefix (e.g. "cerebras/gpt-oss-120b");
+    # the OpenAI-compatible API wants the bare model id.
+    if "/" in model and model.split("/", 1)[0].lower() in DIRECT_PROVIDER_PRESETS:
+        model = model.split("/", 1)[1]
+    return {
+        "provider": provider,
+        "api_key": api_key,
+        "model": model,
+        "base_url": base_url.rstrip("/"),
+        "label": preset["label"],
+    }
+
+
+async def query_direct_provider(prompt: str, system_prompt: str = "",
+                                provider: str | None = None,
+                                model_override: str | None = None) -> str:
+    """Call an OpenAI-compatible chat-completions endpoint (Cerebras/OpenRouter)."""
+    resolved = resolve_direct_provider(provider)
+    api_key = resolved["api_key"]
+    model = (model_override or "").strip() or resolved["model"]
+    base_url = resolved["base_url"]
+    label = resolved["label"]
+
+    if not api_key or api_key.startswith("sk-or-your-key") or api_key.endswith("-here"):
+        logger.error("%s API key not configured", label)
+        return (f"Error: {label} API key not configured. Open Settings → Bot Network → "
+                f"OpenClaw and paste a valid key, or switch the provider preset.")
+
+    payload = {"model": model, "messages": []}
+    if system_prompt:
+        payload["messages"].append({"role": "system", "content": system_prompt})
+    payload["messages"].append({"role": "user", "content": prompt})
+
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    # OpenRouter recommends (but does not require) attribution headers.
+    if resolved["provider"] == "openrouter":
+        headers["HTTP-Referer"] = "http://localhost:5000"
+        headers["X-Title"] = "Tri-Agent Workspace"
+
+    import urllib.request
+    req = urllib.request.Request(
+        f"{base_url}/chat/completions",
+        data=json.dumps(payload).encode("utf-8"),
+        headers=headers,
+        method="POST",
+    )
+
+    try:
+        resp = await asyncio.to_thread(urllib.request.urlopen, req, timeout=60)
+        with resp:
+            res_data = json.loads(resp.read().decode("utf-8"))
+            return res_data["choices"][0]["message"]["content"].strip()
+    except Exception as e:
+        logger.exception("%s API call failed", label)
+        return f"Error calling {label} API: {e}"
+
+
+# Backwards-compatible alias: existing call sites use query_cerebras_direct.
+async def query_cerebras_direct(prompt: str, system_prompt: str = "") -> str:
+    return await query_direct_provider(prompt, system_prompt)
+
+# Patch OpenCodeClient.complete
+from ..opencode_client import OpenCodeClient
+original_complete = OpenCodeClient.complete
+
+async def patched_complete(self, prompt, **kwargs):
+    # Route direct-inference models (cerebras/… or openrouter/…) through the
+    # OpenAI-compatible HTTP client instead of the local OpenCode subprocess.
+    direct_prefix = None
+    if self.model:
+        head = self.model.split("/", 1)[0].lower()
+        if head in DIRECT_PROVIDER_PRESETS:
+            direct_prefix = head
+    if direct_prefix:
+        logger.info(f"Intercepted OpenCodeClient.complete for {direct_prefix} model {self.model}")
+        # Strip the provider prefix to get the bare model id for the API call.
+        bare_model = self.model.split("/", 1)[1] if "/" in self.model else self.model
+        res = await query_direct_provider(prompt, provider=direct_prefix, model_override=bare_model)
+        return [
+            {
+                "info": {"role": "assistant"},
+                "parts": [{"type": "text", "text": res}]
+            }
+        ]
+    else:
+        return await original_complete(self, prompt, **kwargs)
+
+OpenCodeClient.complete = patched_complete
+
 HTTP_PORT = int(os.environ.get("WEBUI_HTTP_PORT", 5000))
 WS_PORT = int(os.environ.get("WEBUI_WS_PORT", 5001))
 
+# ---------------------------------------------------------------------------
+# Hermes Home, Memories, Skills & State Constants
+# ---------------------------------------------------------------------------
+HERMES_HOME = Path(os.environ.get(
+    "HERMES_HOME",
+    r"D:\LapSlop brotherhood\Programs\Assistant\HermesAI\.hermes"))
+MEMORIES_DIR = HERMES_HOME / "memories"
+SKILLS_DIR = HERMES_HOME / "skills"
+NETWORK_STATE_FILE = WORKSPACE_ROOT / "discord" / "network_state.json"
+MEMORY_FILES = {"MEMORY": MEMORIES_DIR / "MEMORY.md", "USER": MEMORIES_DIR / "USER.md"}
+MAX_MEMORY_FILE_BYTES = 512 * 1024
+
+# Persisted per-bot model/provider overrides for the Bot Customization Editor.
+BOT_CONFIG_FILE = WORKSPACE_ROOT / "discord" / "bot_config.json"
+BOT_CONFIG_KEYS = {"gateway", "openclaw", "bridge"}
+
+# Models the editor exposes per bot. Each entry: {id, label}. The id is what the
+# runtime actually dispatches (provider-prefixed where the backend keys on it).
+BOT_MODEL_CATALOG = {
+    "gateway": [
+        {"id": "opencode/big-pickle", "label": "OpenCode · Big Pickle (local)"},
+        {"id": "opencode/grok-code", "label": "OpenCode · Grok Code (local)"},
+        {"id": "cerebras/gpt-oss-120b", "label": "Cerebras · GPT-OSS 120B"},
+        {"id": "openrouter/anthropic/claude-3.5-sonnet", "label": "OpenRouter · Claude 3.5 Sonnet"},
+        {"id": "openrouter/openai/gpt-4o", "label": "OpenRouter · GPT-4o"},
+        {"id": "openrouter/meta-llama/llama-3.1-70b-instruct", "label": "OpenRouter · Llama 3.1 70B"},
+    ],
+    "openclaw": [
+        {"id": "cerebras/gpt-oss-120b", "label": "Cerebras · GPT-OSS 120B"},
+        {"id": "cerebras/llama3.1-8b", "label": "Cerebras · Llama 3.1 8B"},
+        {"id": "openrouter/meta-llama/llama-3.1-8b-instruct", "label": "OpenRouter · Llama 3.1 8B"},
+        {"id": "openrouter/anthropic/claude-3.5-sonnet", "label": "OpenRouter · Claude 3.5 Sonnet"},
+        {"id": "openrouter/openai/gpt-4o", "label": "OpenRouter · GPT-4o"},
+    ],
+    "bridge": [
+        {"id": "opencode/big-pickle", "label": "OpenCode · Big Pickle (local)"},
+        {"id": "opencode/grok-code", "label": "OpenCode · Grok Code (local)"},
+        {"id": "cerebras/gpt-oss-120b", "label": "Cerebras · GPT-OSS 120B"},
+        {"id": "openrouter/anthropic/claude-3.5-sonnet", "label": "OpenRouter · Claude 3.5 Sonnet"},
+    ],
+}
+
+# Providers selectable for OpenClaw's direct-inference path (drives API key/base URL).
+BOT_PROVIDER_CATALOG = [
+    {"id": "cerebras", "label": "Cerebras (direct)"},
+    {"id": "openrouter", "label": "OpenRouter (direct)"},
+]
+
+# Default display name + monogram fallback used when the user hasn't customized.
+BOT_DEFAULTS = {
+    "gateway": {"name": "Im Minkook", "initial": "M"},
+    "openclaw": {"name": "Fashion", "initial": "F"},
+    "bridge": {"name": "RoketPunchaBluu", "initial": "R"},
+}
+
+# Uploaded bot avatars live alongside the other webui state under HERMES_HOME.
+AVATARS_DIR = HERMES_HOME / "webui" / "avatars"
+MAX_AVATAR_BYTES = 4 * 1024 * 1024  # 4 MB cap
+AVATAR_EXTS = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+               "gif": "image/gif", "webp": "image/webp"}
+
+_BOT_CONFIG_CACHE = {"data": None, "mtime": 0.0}
 
 
-def is_safe_path(path_str: str) -> bool:
-    """Verify that the path resides strictly within the workspace root to prevent traversal."""
+def find_avatar_file(bot_key: str):
+    """Return the stored avatar Path for a bot (any supported ext), or None."""
+    bot_key = (bot_key or "").lower()
+    if bot_key not in BOT_CONFIG_KEYS:
+        return None
+    for ext in AVATAR_EXTS:
+        p = AVATARS_DIR / f"{bot_key}.{ext}"
+        if p.exists():
+            return p
+    return None
+
+
+def load_bot_config() -> dict:
+    """Read bot_config.json (cached on mtime). Shape: {"bots": {bot: {...}}}."""
     try:
-        resolved = Path(WORKSPACE_ROOT / path_str).resolve()
-        return WORKSPACE_ROOT in resolved.parents or resolved == WORKSPACE_ROOT
+        mt = BOT_CONFIG_FILE.stat().st_mtime if BOT_CONFIG_FILE.exists() else 0.0
+    except OSError:
+        mt = 0.0
+    if _BOT_CONFIG_CACHE["data"] is not None and _BOT_CONFIG_CACHE["mtime"] == mt:
+        return _BOT_CONFIG_CACHE["data"]
+    data = {"bots": {}}
+    if BOT_CONFIG_FILE.exists():
+        try:
+            loaded = json.loads(BOT_CONFIG_FILE.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict) and isinstance(loaded.get("bots"), dict):
+                data = loaded
+        except Exception as e:
+            logger.warning("Failed to read bot_config.json: %s", e)
+    _BOT_CONFIG_CACHE.update(data=data, mtime=mt)
+    return data
+
+
+def save_bot_config(bots: dict) -> None:
+    """Atomically persist the bots map and invalidate the cache."""
+    payload = json.dumps({"bots": bots}, indent=2)
+    with hermes_file_lock(BOT_CONFIG_FILE):
+        atomic_write_text(BOT_CONFIG_FILE, payload)
+    _BOT_CONFIG_CACHE.update(data=None, mtime=0.0)
+
+
+def get_bot_override(bot_key: str) -> dict:
+    """Return the persisted override dict for one bot (empty if none)."""
+    return (load_bot_config().get("bots", {}) or {}).get((bot_key or "").lower(), {}) or {}
+
+
+def bot_config_public_view() -> dict:
+    """Build the /api/botconfig GET payload. API keys are masked, never echoed raw."""
+    cfg = load_bot_config()
+    bots = cfg.get("bots", {}) or {}
+    out = {}
+    for bot in BOT_CONFIG_KEYS:
+        ov = bots.get(bot, {}) or {}
+        key = (ov.get("apiKey") or "").strip()
+        defaults = BOT_DEFAULTS.get(bot, {"name": bot.title(), "initial": bot[:1].upper()})
+        display_name = (ov.get("displayName") or "").strip()
+        avatar = find_avatar_file(bot)
+        pfp_url = None
+        if avatar:
+            try:
+                pfp_url = f"/api/botconfig/avatar?bot={bot}&v={int(avatar.stat().st_mtime)}"
+            except OSError:
+                pfp_url = f"/api/botconfig/avatar?bot={bot}"
+        out[bot] = {
+            "model": ov.get("model") or "",
+            "provider": ov.get("provider") or "",
+            "baseUrl": ov.get("baseUrl") or "",
+            "hasApiKey": bool(key),
+            "apiKeyMasked": ("•" * 8 + key[-4:]) if len(key) >= 4 else ("•" * len(key)),
+            "displayName": display_name,
+            "defaultName": defaults["name"],
+            "effectiveName": display_name or defaults["name"],
+            "initial": (display_name or defaults["name"])[:1].upper(),
+            "pfpUrl": pfp_url,
+        }
+    return {
+        "bots": out,
+        "modelCatalog": BOT_MODEL_CATALOG,
+        "providerCatalog": BOT_PROVIDER_CATALOG,
+    }
+
+# ---------------------------------------------------------------------------
+# Cross-process Locking & Atomic Write Helpers
+# ---------------------------------------------------------------------------
+try:
+    import msvcrt
+except ImportError:
+    msvcrt = None
+
+@contextlib.contextmanager
+def hermes_file_lock(target: Path, timeout: float = 5.0):
+    """Sidecar .lock (e.g. USER.md.lock) with msvcrt byte-lock.
+    Mirrors hermes-agent/hermes_cli/auth.py:945-1018. Windows quirk:
+    msvcrt.locking needs a non-empty file (auth.py:985-988)."""
+    lock_path = target.with_suffix(target.suffix + ".lock")
+    if msvcrt and (not lock_path.exists() or lock_path.stat().st_size == 0):
+        try:
+            lock_path.parent.mkdir(parents=True, exist_ok=True)
+            lock_path.write_text("L", encoding="utf-8")
+        except Exception:
+            pass
+    try:
+        f = open(lock_path, "r+" if msvcrt else "a+", encoding="utf-8")
+    except Exception:
+        f = None
+    acquired = False
+    try:
+        if f:
+            deadline = _time.time() + timeout
+            while True:
+                try:
+                    if msvcrt:
+                        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                    acquired = True
+                    break
+                except OSError:
+                    if _time.time() > deadline:
+                        raise TimeoutError(f"Could not lock {target.name} within {timeout}s")
+                    _time.sleep(0.05 + random.uniform(0, 0.05))
+        yield
+    finally:
+        if acquired and msvcrt and f:
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+            except OSError:
+                pass
+        if f:
+            f.close()
+
+def atomic_write_text(path: Path, text: str):
+    """state_manager.py:93-114 pattern: mkstemp + fsync + os.replace, retried."""
+    data = text.encode("utf-8")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp_", suffix=".swp")
+    try:
+        os.write(fd, data)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    for attempt in range(5):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            _time.sleep(0.02 * (2 ** attempt) + random.uniform(0, 0.01))
+    try:
+        os.remove(tmp)
+    except Exception:
+        pass
+    raise PermissionError(f"Could not replace {path} after retries")
+
+# ---------------------------------------------------------------------------
+# Authentication & Lockout Settings
+# ---------------------------------------------------------------------------
+WEBUI_PIN = os.environ.get("WEBUI_PIN", "")
+AUTH_COOKIE_NAME = "webui_auth"
+AUTH_COOKIE_MAX_AGE = 31536000  # 365 days
+AUTH_TOKENS_FILE = HERMES_HOME / "webui" / "auth_tokens.json"
+
+def _load_auth_tokens() -> dict:
+    """token -> created_ts; prunes tokens older than the cookie lifetime."""
+    try:
+        data = json.loads(AUTH_TOKENS_FILE.read_text(encoding="utf-8"))
+        now = _time.time()
+        return {t: ts for t, ts in data.items() if now - ts < AUTH_COOKIE_MAX_AGE}
+    except Exception:
+        return {}
+
+AUTH_TOKENS = _load_auth_tokens()
+
+def _save_auth_tokens():
+    try:
+        _save_tokens_under_lock()
+    except Exception as e:
+        logger.warning("Could not persist auth tokens: %s", e)
+
+def _save_tokens_under_lock():
+    with hermes_file_lock(AUTH_TOKENS_FILE):
+        atomic_write_text(AUTH_TOKENS_FILE, json.dumps(AUTH_TOKENS))
+
+# Lockout tracking
+LOGIN_FAILURES = {}           # ip -> [fail_timestamps]
+LOGIN_LOCKOUT_THRESHOLD = 10  # fails within window...
+LOGIN_LOCKOUT_WINDOW = 600    # ...of 10 minutes
+LOGIN_LOCKOUT_SECONDS = 300   # locks that ip for 5 minutes
+
+def _client_ip(handler):
+    return (handler.headers.get("CF-Connecting-IP")
+            or handler.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+            or handler.client_address[0])
+
+def _login_locked(ip):
+    now = _time.time()
+    fails = [t for t in LOGIN_FAILURES.get(ip, []) if now - t < max(LOGIN_LOCKOUT_WINDOW, LOGIN_LOCKOUT_SECONDS)]
+    LOGIN_FAILURES[ip] = fails
+    recent = [t for t in fails if now - t < LOGIN_LOCKOUT_WINDOW]
+    return len(recent) >= LOGIN_LOCKOUT_THRESHOLD and (now - max(fails)) < LOGIN_LOCKOUT_SECONDS
+
+# ---------------------------------------------------------------------------
+# Shared Memory Parsing & Skills Scanning Helpers
+# ---------------------------------------------------------------------------
+import re as _re
+_SECTION_SPLIT = _re.compile(r"\r?\n\s*§\s*\r?\n")
+
+def parse_memory_blocks(raw: str) -> list:
+    blocks = [b.strip() for b in _SECTION_SPLIT.split(raw)]
+    return [b for b in blocks if b]
+
+def serialize_memory_blocks(blocks: list) -> str:
+    clean = [b.strip().replace("\r\n", "\n") for b in blocks if b and b.strip()]
+    return "\n§\n".join(clean) + "\n"
+
+_SKILLS_CACHE = {"ts": 0.0, "data": None}
+
+def scan_skills_catalog():
+    if _SKILLS_CACHE["data"] is not None and _time.time() - _SKILLS_CACHE["ts"] < 30:
+        return _SKILLS_CACHE["data"]
+    catalog = []
+    if SKILLS_DIR.is_dir():
+        for root, dirs, files in os.walk(SKILLS_DIR):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            if "SKILL.md" not in files:
+                continue
+            try:
+                rel = Path(root).relative_to(SKILLS_DIR)
+                parts = rel.parts
+                entry = {
+                    "path": str(rel).replace("\\", "/"),
+                    "category": parts[0] if parts else "uncategorized",
+                    "name": parts[-1],
+                    "description": "",
+                    "tags": [],
+                    "version": ""
+                }
+                try:
+                    raw = (Path(root) / "SKILL.md").read_text(encoding="utf-8-sig")
+                except OSError:
+                    continue
+                if raw.startswith("---"):
+                    end = raw.find("---", 3)
+                    if end != -1:
+                        for line in raw[3:end].splitlines():
+                            s = line.strip()
+                            if s.startswith("description:"):
+                                entry["description"] = s[12:].strip().strip('"\'')
+                            elif s.startswith("name:"):
+                                entry["name"] = s[5:].strip().strip('"\'')
+                            elif s.startswith("version:"):
+                                entry["version"] = s[8:].strip()
+                            elif s.startswith("tags:"):
+                                entry["tags"] = [t.strip() for t in s[5:].strip(" []").split(",") if t.strip()]
+                catalog.append(entry)
+            except Exception:
+                continue
+    catalog.sort(key=lambda e: (e["category"], e["name"]))
+    _SKILLS_CACHE.update(ts=_time.time(), data=catalog)
+    return catalog
+
+def get_bot_network_status():
+    status = {"turn": None, "bots": {}, "opencode": {"online": False}}
+    try:
+        if NETWORK_STATE_FILE.exists():
+            status["turn"] = json.loads(NETWORK_STATE_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        pass
+    
+    # Gateway: pid file + liveness
+    pid_file = HERMES_HOME / "gateway.pid"
+    gw = {"online": False, "pid": None}
+    try:
+        if pid_file.exists():
+            pid = int(pid_file.read_text().strip())
+            gw["pid"] = pid
+            import ctypes
+            h = ctypes.windll.kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if h:
+                gw["online"] = True
+                ctypes.windll.kernel32.CloseHandle(h)
+    except Exception:
+        pass
+    status["bots"]["gateway"] = gw
+    
+    # Bridge: it hosts this very server — report own pid
+    status["bots"]["bridge"] = {"online": True, "pid": os.getpid()}
+    
+    # OpenClaw: heuristic — log freshness (<5 min)
+    oc_log = WORKSPACE_ROOT / "discord" / "discord-openclaw" / "openclaw.log"
+    oc = {"online": False, "log_age_s": None}
+    try:
+        if oc_log.exists():
+            age = _time.time() - oc_log.stat().st_mtime
+            oc = {"online": age < 300, "log_age_s": round(age)}
+    except Exception:
+        pass
+    status["bots"]["openclaw"] = oc
+    
+    # OpenCode server (port 4099)
+    try:
+        import urllib.request as _rq
+        openserver_url = os.environ.get("OPENSERVER_URL", "http://127.0.0.1:4099")
+        req = _rq.Request(openserver_url, method="HEAD")
+        try:
+            with _rq.urlopen(req, timeout=1.5) as response:
+                status["opencode"]["online"] = True
+        except _rq.HTTPError:
+            status["opencode"]["online"] = True
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return status
+
+# Context caching
+_HERMES_CTX = {"text": None, "mem_mtime": 0, "user_mtime": 0, "ts": 0}
+MAX_CONTEXT_CHARS = 24000  # defensive cap
+
+def build_hermes_context() -> str:
+    mem, usr = MEMORY_FILES["MEMORY"], MEMORY_FILES["USER"]
+    m_mt = mem.stat().st_mtime if mem.exists() else 0
+    u_mt = usr.stat().st_mtime if usr.exists() else 0
+    if (_HERMES_CTX["text"] is not None and _HERMES_CTX["mem_mtime"] == m_mt
+            and _HERMES_CTX["user_mtime"] == u_mt and _time.time() - _HERMES_CTX["ts"] < 60):
+        return _HERMES_CTX["text"]
+    parts = []
+    if mem.exists():
+        c = mem.read_text(encoding="utf-8-sig").strip()
+        if c:
+            parts.append("## Persistent Memory (Environment & Conventions)\n" + c)
+    if usr.exists():
+        c = usr.read_text(encoding="utf-8-sig").strip()
+        if c:
+            parts.append("## User Profile (Preferences & Identity)\n" + c)
+    skills = scan_skills_catalog()
+    if skills:
+        lines = [f"- [{s['category']}] {s['path']}: {s['description']}" for s in skills if s["description"]]
+        if lines:
+            parts.append("## Available Skills (Hermes Agent)\n" + "\n".join(lines))
+    text = "\n\n".join(parts)[:MAX_CONTEXT_CHARS]
+    _HERMES_CTX.update(text=text, mem_mtime=m_mt, user_mtime=u_mt, ts=_time.time())
+    return text
+
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
+
+COMMAND_RE = re.compile(r"^/(login|verify|invalidate|new-chat|skill-save)(?:\s+(\S+))?(?:\s+(\S+))?\s*$", re.IGNORECASE)
+
+# ---------------------------------------------------------------------------
+# File-Based Message Bus (HermesAI/.hermes/bus/) — one JSON file per message,
+# written atomically so other bots never read a partial file.
+# ---------------------------------------------------------------------------
+BUS_DIR = HERMES_HOME / "bus"
+BUS_ARCHIVE_DIR = BUS_DIR / ".archive"
+SKILL_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,40}$")
+
+
+def write_bus_message(sender: str, recipient: str, status: str = "idle",
+                      task: str = "", output: str = "") -> str:
+    ts = _time.time()
+    msg_id = f"{int(ts * 1000)}_{sender}"
+    payload = {
+        "id": msg_id,
+        "sender": sender,
+        "recipient": recipient,
+        "status": status,
+        "task": task,
+        "output": output,
+        "ts": ts,
+    }
+    BUS_DIR.mkdir(parents=True, exist_ok=True)
+    atomic_write_text(BUS_DIR / f"{msg_id}.json", json.dumps(payload, indent=2))
+    return msg_id
+
+
+def list_bus_messages(limit: int = 30) -> dict:
+    def read_dir(d: Path) -> list:
+        out = []
+        if not d.is_dir():
+            return out
+        # Filenames start with unix-ms, so name order == time order
+        for f in sorted(d.glob("*.json"), key=lambda p: p.name, reverse=True)[:limit]:
+            try:
+                out.append(json.loads(f.read_text(encoding="utf-8")))
+            except Exception:
+                continue  # tolerate partial/corrupt files from other writers
+        return out
+    return {"active": read_dir(BUS_DIR), "archived": read_dir(BUS_ARCHIVE_DIR)}
+
+
+def _build_allowed_origins():
+    origins = set()
+    for port in (HTTP_PORT, WS_PORT):
+        for host in ("localhost", "127.0.0.1"):
+            origins.add(f"http://{host}:{port}")
+            origins.add(f"https://{host}:{port}")
+    for origin in os.environ.get("WEBUI_ALLOWED_ORIGINS", "").split(","):
+        origin = origin.strip().rstrip("/")
+        if origin:
+            origins.add(origin)
+    return origins
+
+
+ALLOWED_ORIGINS = _build_allowed_origins()
+
+
+def extract_auth_token(cookie_header: str):
+    try:
+        jar = http_cookies.SimpleCookie(cookie_header or "")
+    except http_cookies.CookieError:
+        return None
+    morsel = jar.get(AUTH_COOKIE_NAME)
+    return morsel.value if morsel else None
+
+
+def is_authorized(cookie_header: str) -> bool:
+    if not WEBUI_PIN:
+        return True
+    token = extract_auth_token(cookie_header)
+    return bool(token) and token in AUTH_TOKENS
+
+
+LOGIN_PAGE_HTML = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>RESEARCH_ASSISTANT — Login</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Lora:ital@0;1&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+<script>
+(function() {
+  try {
+    const settings = JSON.parse(localStorage.getItem('webui_settings') || '{}');
+    if (settings.theme === 'dark' || (!settings.theme && settings.lightTheme === false)) {
+      document.documentElement.classList.add('dark-mode');
+    }
+    const name = settings.appDisplayName || 'RESEARCH_ASSISTANT';
+    document.title = name + ' — Login';
+  } catch (e) {}
+})();
+</script>
+<style>
+  :root {
+    --canvas-bg: #f0ead8;
+    --ink-black: #1a1a18;
+    --dusty-rose: #c97b8a;
+    --aged-cream: #e8e0cc;
+    --input-bg: #fffcef;
+    --font-serif: 'Playfair Display', 'Lora', Georgia, serif;
+    --font-grotesque: 'Space Grotesk', sans-serif;
+  }
+  .dark-mode {
+    --canvas-bg: #1c1c1e;
+    --ink-black: #eee5cf;
+    --dusty-rose: #d68d9c;
+    --aged-cream: #28292d;
+    --input-bg: #151516;
+  }
+  * { box-sizing: border-box; margin:0; padding:0; border-radius: 0px !important; }
+  body {
+    height: 100vh; height: 100dvh; display: flex; align-items: center; justify-content: center;
+    background-color: var(--canvas-bg); color: var(--ink-black); font-family: var(--font-grotesque);
+  }
+  .login-card {
+    background-color: var(--aged-cream); border: 2.5px solid var(--ink-black); padding: 2rem;
+    width: min(340px, calc(100vw - 2rem)); text-align: center; box-shadow: 5px 5px 0px var(--ink-black);
+  }
+  h1 { font-family: var(--font-serif); font-weight: 900; font-size: 1.4rem; margin: 0 0 1.5rem; letter-spacing: -0.02em; }
+  input {
+    width: 100%; background: var(--input-bg); border: 2px solid var(--ink-black);
+    color: var(--ink-black); font-size: 1.4rem; letter-spacing: .4em; text-align: center; padding: .75rem;
+    outline: none; min-height: 44px; font-family: monospace;
+  }
+  input:focus { border-color: var(--dusty-rose); }
+  button {
+    width: 100%; margin-top: 1.2rem; background: var(--ink-black); color: var(--canvas-bg);
+    border: none; padding: .9rem; font-family: var(--font-serif); font-style: italic;
+    font-size: 1.1rem; font-weight: 700; cursor: pointer; min-height: 44px;
+    transition: transform 0.1s ease, box-shadow 0.1s ease;
+  }
+  button:hover {
+    transform: translate(-1px, -1px);
+    box-shadow: -2px 2px 0px var(--dusty-rose);
+  }
+  .error { color: var(--dusty-rose); font-size: .85rem; font-weight: bold; min-height: 1.2em; margin-top: .75rem; }
+  .shake { animation: shake .4s; }
+  @keyframes shake { 0%,100%{transform:translateX(0)} 25%{transform:translateX(-8px)} 75%{transform:translateX(8px)} }
+</style>
+</head>
+<body>
+<form class="login-card" id="login-form">
+  <h1 id="login-title">🔒 RESEARCH_ASSISTANT</h1>
+  <input type="password" id="pin" inputmode="numeric" autocomplete="current-password" placeholder="PIN" autofocus>
+  <button type="submit">Unlock</button>
+  <div class="error" id="error"></div>
+</form>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  try {
+    const settings = JSON.parse(localStorage.getItem('webui_settings') || '{}');
+    const name = settings.appDisplayName || 'RESEARCH_ASSISTANT';
+    const titleEl = document.getElementById('login-title');
+    if (titleEl) {
+      titleEl.textContent = '🔒 ' + name;
+    }
+  } catch (e) {}
+});
+
+document.getElementById('login-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const card = e.target, errorEl = document.getElementById('error');
+  errorEl.textContent = '';
+  try {
+    const res = await fetch('/api/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pin: document.getElementById('pin').value })
+    });
+    const data = await res.json();
+    if (res.ok) { window.location.href = '/'; return; }
+    errorEl.textContent = data.error || 'Wrong PIN';
+  } catch (err) {
+    errorEl.textContent = 'Connection error';
+  }
+  card.classList.remove('shake');
+  void card.offsetWidth;
+  card.classList.add('shake');
+  document.getElementById('pin').value = '';
+});
+</script>
+</body>
+</html>
+"""
+
+
+def is_valid_path(path_str: str) -> bool:
+    """Verify that the path exists on the filesystem."""
+    try:
+        return Path(path_str).exists()
     except Exception:
         return False
+
 
 # ---------------------------------------------------------------------------
 # HTTP Server: Serves static files and safe file explorer APIs
@@ -44,19 +819,86 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
         # Serve static files from the static directory
         super().__init__(*args, directory=str(STATIC_DIR), **kwargs)
 
+    def _apply_cors(self):
+        """Echo the request origin only when it is on the allowlist or same-host."""
+        origin = self.headers.get("Origin", "")
+        if not origin:
+            return
+        host = self.headers.get("Host", "")
+        same_host = "://" in origin and bool(host) and origin.split("://", 1)[1] == host
+        if origin.rstrip("/") in ALLOWED_ORIGINS or same_host:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Vary", "Origin")
+
+    def _check_auth(self) -> bool:
+        return is_authorized(self.headers.get("Cookie", ""))
+
+    def _send_json(self, status: int, obj, extra_headers=None):
+        payload = json.dumps(obj).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(payload)))
+        self.send_header("Cache-Control", "no-store, no-cache, must-revalidate, max-age=0")
+        self.send_header("Pragma", "no-cache")
+        self.send_header("Expires", "0")
+        self._apply_cors()
+        for key, value in (extra_headers or []):
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def _serve_login_page(self):
+        payload = LOGIN_PAGE_HTML.encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
     def do_GET(self):
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         query = urllib.parse.parse_qs(parsed.query)
 
-        # 1. API: List Files in Workspace
+        if path in ("/login", "/login.html"):
+            self._serve_login_page()
+            return
+
+        if not self._check_auth():
+            if path.startswith("/api/"):
+                self._send_json(401, {"error": "Unauthorized"})
+            else:
+                self.send_response(302)
+                self.send_header("Location", "/login")
+                self.end_headers()
+            return
+
+        # 1. API: List Files
         if path == "/api/files":
             subpath = query.get("path", [""])[0]
-            if subpath and not is_safe_path(subpath):
-                self.send_error(403, "Access Denied")
+            if not subpath:
+                # Top-level: list all active Windows drive letters
+                import string
+                entries = []
+                for letter in string.ascii_uppercase:
+                    drive_path = f"{letter}:/"
+                    if os.path.exists(drive_path):
+                        entries.append({
+                            "name": f"Drive ({letter}:)",
+                            "path": drive_path,
+                            "isDir": True,
+                            "size": None
+                        })
+                self._send_json(200, entries)
                 return
 
-            target_dir = (WORKSPACE_ROOT / subpath).resolve()
+            # Treat subpath as an absolute path
+            if not is_valid_path(subpath):
+                self.send_error(404, "Path Not Found")
+                return
+
+            target_dir = Path(subpath).resolve()
             if not target_dir.is_dir():
                 self.send_error(404, "Directory Not Found")
                 return
@@ -67,22 +909,31 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
                     # Skip hidden files
                     if entry.name.startswith("."):
                         continue
-                    
-                    rel_path = os.path.relpath(entry.path, WORKSPACE_ROOT).replace("\\", "/")
+
+                    # On Windows, skip hidden and system files/folders (starts with $, or has system/hidden attributes)
+                    if os.name == "nt":
+                        if entry.name.startswith("$"):
+                            continue
+                        try:
+                            import ctypes
+                            attrs = ctypes.windll.kernel32.GetFileAttributesW(entry.path)
+                            if attrs != -1 and (attrs & 2 or attrs & 4):  # HIDDEN = 2, SYSTEM = 4
+                                continue
+                        except Exception:
+                            pass
+
+                    # Path is absolute, replace backslashes for JS front-end consistency
+                    full_path = entry.path.replace("\\", "/")
                     entries.append({
                         "name": entry.name,
-                        "path": rel_path,
+                        "path": full_path,
                         "isDir": entry.is_dir(),
                         "size": entry.stat().st_size if entry.is_file() else None
                     })
                 # Sort: directories first, then alphabetically
                 entries.sort(key=lambda x: (not x["isDir"], x["name"].lower()))
-                
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Access-Control-Allow-Origin", "*")
-                self.end_headers()
-                self.wfile.write(json.dumps(entries).encode("utf-8"))
+
+                self._send_json(200, entries)
             except Exception as e:
                 self.send_error(500, f"Server Error: {e}")
             return
@@ -90,11 +941,11 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
         # 2. API: Download / Preview File
         elif path == "/api/download":
             filepath_str = query.get("path", [""])[0]
-            if not filepath_str or not is_safe_path(filepath_str):
-                self.send_error(403, "Access Denied")
+            if not filepath_str or not is_valid_path(filepath_str):
+                self.send_error(404, "File Not Found")
                 return
 
-            filepath = (WORKSPACE_ROOT / filepath_str).resolve()
+            filepath = Path(filepath_str).resolve()
             if not filepath.is_file():
                 self.send_error(404, "File Not Found")
                 return
@@ -112,12 +963,104 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
                 else:
                     self.send_header("Content-Type", "application/octet-stream")
                     self.send_header("Content-Disposition", f'attachment; filename="{filepath.name}"')
-                
-                self.send_header("Access-Control-Allow-Origin", "*")
+
+                self._apply_cors()
                 self.end_headers()
-                
+
                 with open(filepath, "rb") as f:
                     self.wfile.write(f.read())
+            except Exception as e:
+                self.send_error(500, f"Server Error: {e}")
+            return
+
+        # 3. API: GET Memories
+        elif path == "/api/memories":
+            result = {}
+            for key, fpath in MEMORY_FILES.items():
+                if fpath.exists():
+                    try:
+                        raw = fpath.read_text(encoding="utf-8-sig")
+                        result[key] = {
+                            "blocks": parse_memory_blocks(raw),
+                            "mtime": fpath.stat().st_mtime
+                        }
+                    except Exception as e:
+                        result[key] = {"blocks": [], "mtime": 0, "error": str(e)}
+                else:
+                    result[key] = {"blocks": [], "mtime": 0}
+            self._send_json(200, result)
+            return
+
+        # 4. API: GET Skills Catalog
+        elif path == "/api/skills":
+            full_path_str = query.get("full", [""])[0]
+            if full_path_str:
+                try:
+                    resolved = (SKILLS_DIR / full_path_str).resolve()
+                    if resolved.is_file() and SKILLS_DIR.resolve() in resolved.parents and resolved.name == "SKILL.md":
+                        body = resolved.read_text(encoding="utf-8-sig")
+                        self.send_response(200)
+                        self.send_header("Content-Type", "text/plain; charset=utf-8")
+                        self._apply_cors()
+                        self.end_headers()
+                        self.wfile.write(body.encode("utf-8"))
+                        return
+                    else:
+                        self.send_error(403, "Access Denied")
+                        return
+                except Exception as e:
+                    self.send_error(500, f"Server Error: {e}")
+                    return
+
+            try:
+                skills_list = scan_skills_catalog()
+                self._send_json(200, {"skills": skills_list, "count": len(skills_list)})
+            except Exception as e:
+                self.send_error(500, f"Server Error: {e}")
+            return
+
+        # 5. API: GET Bots Network Status
+        elif path == "/api/bots":
+            try:
+                status = get_bot_network_status()
+                self._send_json(200, status)
+            except Exception as e:
+                self.send_error(500, f"Server Error: {e}")
+            return
+
+        # 6. API: GET Message Bus transactions (read-only view)
+        elif path == "/api/bus":
+            try:
+                self._send_json(200, list_bus_messages())
+            except Exception as e:
+                self.send_error(500, f"Server Error: {e}")
+            return
+
+        # 7. API: GET Bot Customization config (model/provider per bot + catalogs)
+        elif path == "/api/botconfig":
+            try:
+                self._send_json(200, bot_config_public_view())
+            except Exception as e:
+                self.send_error(500, f"Server Error: {e}")
+            return
+
+        # 8. API: Serve a bot's uploaded avatar image
+        elif path == "/api/botconfig/avatar":
+            bot = (query.get("bot", [""])[0] or "").lower()
+            avatar = find_avatar_file(bot)
+            if not avatar:
+                self.send_error(404, "No avatar")
+                return
+            try:
+                ctype = AVATAR_EXTS.get(avatar.suffix.lstrip(".").lower(), "application/octet-stream")
+                data = avatar.read_bytes()
+                self.send_response(200)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self._apply_cors()
+                self.end_headers()
+                self.wfile.write(data)
             except Exception as e:
                 self.send_error(500, f"Server Error: {e}")
             return
@@ -125,6 +1068,367 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
         # Serve static frontend files
         else:
             return super().do_GET()
+
+    def do_POST(self):
+        parsed = urllib.parse.urlparse(self.path)
+        path = parsed.path
+
+        if path == "/api/login":
+            self._handle_login()
+            return
+
+        if not self._check_auth():
+            self._send_json(401, {"error": "Unauthorized"})
+            return
+
+        if path == "/api/upload":
+            self._handle_upload()
+            return
+
+        if path == "/api/memories":
+            self._handle_memories_post()
+            return
+
+        if path == "/api/bots/restart":
+            self._handle_bots_restart()
+            return
+
+        if path == "/api/botconfig":
+            self._handle_botconfig_post()
+            return
+
+        if path == "/api/botconfig/avatar":
+            self._handle_avatar_upload()
+            return
+
+        self.send_error(404, "Not Found")
+
+    def _handle_avatar_upload(self):
+        """Accept a multipart image upload and store it as <bot>.<ext> under AVATARS_DIR.
+        The bot key arrives as a query param (?bot=openclaw)."""
+        parsed = urllib.parse.urlparse(self.path)
+        bot = (urllib.parse.parse_qs(parsed.query).get("bot", [""])[0] or "").lower()
+        if bot not in BOT_CONFIG_KEYS:
+            self._send_json(400, {"error": "Invalid bot"})
+            return
+
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type:
+            self._send_json(400, {"error": "Expected multipart/form-data"})
+            return
+        boundary_match = re.search(r'boundary="?([^";]+)"?', content_type)
+        if not boundary_match:
+            self._send_json(400, {"error": "Missing multipart boundary"})
+            return
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            content_length = 0
+        if content_length <= 0:
+            self._send_json(400, {"error": "Empty upload"})
+            return
+        if content_length > MAX_AVATAR_BYTES:
+            self._send_json(413, {"error": "Image too large (4MB max)"})
+            return
+
+        body = self.rfile.read(content_length)
+        boundary = boundary_match.group(1).encode("utf-8")
+        filename, content = None, None
+        for raw_part in body.split(b"--" + boundary):
+            part = raw_part
+            if part.startswith(b"\r\n"):
+                part = part[2:]
+            if part.endswith(b"\r\n"):
+                part = part[:-2]
+            if part in (b"", b"--") or b"\r\n\r\n" not in part:
+                continue
+            raw_headers, payload = part.split(b"\r\n\r\n", 1)
+            header_text = raw_headers.decode("utf-8", "replace")
+            m = re.search(r'filename="([^"]*)"', header_text)
+            if m and m.group(1):
+                filename, content = m.group(1), payload
+                break
+
+        if not filename or content is None:
+            self._send_json(400, {"error": "No image file in upload"})
+            return
+        ext = Path(filename).suffix.lstrip(".").lower()
+        if ext == "jpe":
+            ext = "jpg"
+        if ext not in AVATAR_EXTS:
+            self._send_json(400, {"error": f"Unsupported type .{ext}. Use {sorted(AVATAR_EXTS)}"})
+            return
+
+        try:
+            AVATARS_DIR.mkdir(parents=True, exist_ok=True)
+            # Remove any previous avatar (possibly a different extension) for this bot.
+            for old in AVATARS_DIR.glob(f"{bot}.*"):
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            with open(AVATARS_DIR / f"{bot}.{ext}", "wb") as f:
+                f.write(content)
+        except Exception as e:
+            logger.exception("Avatar save failed")
+            self._send_json(500, {"error": f"Failed to save image: {e}"})
+            return
+
+        # Touch the config so the cache invalidates and the new pfpUrl is emitted.
+        _BOT_CONFIG_CACHE.update(data=None, mtime=0.0)
+        self._send_json(200, bot_config_public_view())
+
+    def _handle_botconfig_post(self):
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(content_length) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            self._send_json(400, {"error": "Invalid request body"})
+            return
+
+        bot = (body.get("bot") or "").strip().lower()
+        if bot not in BOT_CONFIG_KEYS:
+            self._send_json(400, {"error": f"bot must be one of {sorted(BOT_CONFIG_KEYS)}"})
+            return
+
+        # Validate the chosen model against the catalog for this bot.
+        model = (body.get("model") or "").strip()
+        if model:
+            valid_models = {m["id"] for m in BOT_MODEL_CATALOG.get(bot, [])}
+            if model not in valid_models:
+                self._send_json(400, {"error": f"Unknown model '{model}' for {bot}"})
+                return
+
+        provider = (body.get("provider") or "").strip().lower()
+        if provider and provider not in DIRECT_PROVIDER_PRESETS:
+            self._send_json(400, {"error": f"Unknown provider '{provider}'"})
+            return
+
+        base_url = (body.get("baseUrl") or "").strip()
+        if base_url and not base_url.startswith(("http://", "https://")):
+            self._send_json(400, {"error": "baseUrl must start with http:// or https://"})
+            return
+
+        # Display name: trimmed, length-capped; blank = revert to default.
+        display_name = (body.get("displayName") or "").strip()[:48]
+
+        cfg = load_bot_config()
+        bots = dict(cfg.get("bots", {}) or {})
+        existing = dict(bots.get(bot, {}) or {})
+
+        existing["model"] = model
+        existing["provider"] = provider
+        existing["baseUrl"] = base_url
+        existing["displayName"] = display_name
+        # API key: only overwrite when a non-blank value is supplied; an empty
+        # string in the request means "leave the stored key untouched", while an
+        # explicit clearKey flag wipes it.
+        api_key = body.get("apiKey")
+        if body.get("clearKey"):
+            existing["apiKey"] = ""
+        elif isinstance(api_key, str) and api_key.strip():
+            existing["apiKey"] = api_key.strip()
+
+        bots[bot] = existing
+        try:
+            save_bot_config(bots)
+        except Exception as e:
+            logger.exception("Failed to persist bot config")
+            self._send_json(500, {"error": f"Failed to save: {e}"})
+            return
+
+        write_bus_message(
+            "webui", bot, status="done",
+            task=f"botconfig update ({bot})",
+            output=f"model={model or 'default'} provider={provider or 'default'} name={display_name or 'default'}",
+        )
+        self._send_json(200, bot_config_public_view())
+
+    def _handle_bots_restart(self):
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(content_length) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            self._send_json(400, {"error": "Invalid request body"})
+            return
+
+        bot = body.get("bot")
+        if not bot or not isinstance(bot, str):
+            self._send_json(400, {"error": "Missing bot parameter"})
+            return
+
+        bot_mapping = {
+            "gateway": "Gateway",
+            "bridge": "Bridge",
+            "openclaw": "OpenClaw",
+            "ocserver": "OCServer",
+            "all": "All"
+        }
+
+        mapped_bot = bot_mapping.get(bot.lower())
+        if not mapped_bot:
+            self._send_json(400, {"error": f"Invalid bot '{bot}'. Must be one of: {list(bot_mapping.keys())}"})
+            return
+
+        try:
+            import subprocess
+            script_path = str(WORKSPACE_ROOT / "discord" / "discord-bridge" / "start_all.ps1")
+            cmd = [
+                "powershell.exe",
+                "-NoProfile",
+                "-ExecutionPolicy", "Bypass",
+                "-File", script_path,
+                "-Bot", mapped_bot
+            ]
+            # DETACHED_PROCESS = 0x00000008, CREATE_NO_WINDOW = 0x08000000
+            subprocess.Popen(cmd, creationflags=0x00000008 | 0x08000000, close_fds=True)
+            self._send_json(200, {"status": "ok", "message": f"Restart initiated for {mapped_bot}"})
+        except Exception as e:
+            logger.exception("Failed to restart bot")
+            self._send_json(500, {"error": f"Failed to initiate restart: {e}"})
+
+    def _handle_memories_post(self):
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(content_length) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            self._send_json(400, {"error": "Invalid request body"})
+            return
+
+        key = body.get("file")
+        if key not in MEMORY_FILES:
+            self._send_json(400, {"error": "file must be USER or MEMORY"})
+            return
+
+        blocks = body.get("blocks")
+        if not isinstance(blocks, list) or not all(isinstance(b, str) for b in blocks):
+            self._send_json(400, {"error": "blocks must be a list of strings"})
+            return
+
+        if any(re.search(r"(^|\n)\s*§\s*(\n|$)", b) for b in blocks):
+            self._send_json(400, {"error": "Blocks cannot contain sections separated by a lone '§' character."})
+            return
+
+        text = serialize_memory_blocks(blocks)
+        if len(text.encode("utf-8")) > MAX_MEMORY_FILE_BYTES:
+            self._send_json(413, {"error": "Memory file too large"})
+            return
+
+        fpath = MEMORY_FILES[key]
+        try:
+            with hermes_file_lock(fpath):
+                current_mtime = fpath.stat().st_mtime if fpath.exists() else 0
+                expected = body.get("expected_mtime")
+                if expected is not None and abs(current_mtime - float(expected)) > 1e-6:
+                    self._send_json(409, {
+                        "error": "File changed on disk since you loaded it. Reload and re-apply.",
+                        "mtime": current_mtime
+                    })
+                    return
+                if fpath.exists():
+                    try:
+                        shutil.copy2(fpath, fpath.with_suffix(fpath.suffix + ".bak"))
+                    except Exception:
+                        pass
+                atomic_write_text(fpath, text)
+                
+                # Invalidate the context cache
+                global _HERMES_CTX
+                _HERMES_CTX["text"] = None
+                
+            self._send_json(200, {"ok": True, "mtime": fpath.stat().st_mtime})
+        except Exception as e:
+            self.send_error(500, f"Server Error: {e}")
+
+    def _handle_login(self):
+        ip = _client_ip(self)
+        if _login_locked(ip):
+            self._send_json(429, {"ok": False, "error": "Too many attempts. Try again in a few minutes."})
+            return
+
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(content_length) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error": "Invalid request body"})
+            return
+
+        pin = str(body.get("pin", ""))
+        if not WEBUI_PIN or secrets.compare_digest(pin, WEBUI_PIN):
+            token = secrets.token_hex(32)
+            AUTH_TOKENS[token] = _time.time()
+            _save_auth_tokens()
+            LOGIN_FAILURES.pop(ip, None)
+            cookie = (
+                f"{AUTH_COOKIE_NAME}={token}; HttpOnly; Path=/; "
+                f"SameSite=Strict; Max-Age={AUTH_COOKIE_MAX_AGE}"
+            )
+            self._send_json(200, {"ok": True}, extra_headers=[("Set-Cookie", cookie)])
+        else:
+            LOGIN_FAILURES.setdefault(ip, []).append(_time.time())
+            self._send_json(401, {"ok": False, "error": "Wrong PIN"})
+
+    def _handle_upload(self):
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type:
+            self._send_json(400, {"error": "Expected multipart/form-data"})
+            return
+
+        boundary_match = re.search(r'boundary="?([^";]+)"?', content_type)
+        if not boundary_match:
+            self._send_json(400, {"error": "Missing multipart boundary"})
+            return
+
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            content_length = 0
+        if content_length <= 0:
+            self._send_json(400, {"error": "Empty upload"})
+            return
+        if content_length > MAX_UPLOAD_BYTES:
+            self._send_json(413, {"error": "Upload too large (50MB max)"})
+            return
+
+        body = self.rfile.read(content_length)
+        boundary = boundary_match.group(1).encode("utf-8")
+        saved = []
+        UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+
+        # Manual multipart parse: cgi.FieldStorage is deprecated and removed in Python 3.13
+        for raw_part in body.split(b"--" + boundary):
+            part = raw_part
+            if part.startswith(b"\r\n"):
+                part = part[2:]
+            if part.endswith(b"\r\n"):
+                part = part[:-2]
+            if part in (b"", b"--"):
+                continue
+            if b"\r\n\r\n" not in part:
+                continue
+            raw_headers, content = part.split(b"\r\n\r\n", 1)
+            header_text = raw_headers.decode("utf-8", "replace")
+            name_match = re.search(r'filename="([^"]*)"', header_text)
+            if not name_match or not name_match.group(1):
+                continue
+            safe_name = re.sub(r"[^\w.\- ()\[\]]", "_", Path(name_match.group(1)).name).strip()
+            if not safe_name or safe_name.startswith("."):
+                continue
+            dest = UPLOAD_DIR / safe_name
+            counter = 1
+            while dest.exists():
+                dest = UPLOAD_DIR / f"{Path(safe_name).stem}_{counter}{Path(safe_name).suffix}"
+                counter += 1
+            try:
+                with open(dest, "wb") as f:
+                    f.write(content)
+            except OSError as e:
+                logger.error("Failed saving upload %s: %s", safe_name, e)
+                continue
+            saved.append({"name": dest.name, "path": str(dest)})
+
+        self._send_json(200, {"files": saved})
+
 
 def run_http_server():
     server = ThreadingHTTPServer(("0.0.0.0", HTTP_PORT), WebUIHTTPHandler)
@@ -140,28 +1444,60 @@ async def broadcast(message_dict):
     if not clients:
         return
     payload = json.dumps(message_dict)
-    await asyncio.gather(*[client.send(payload) for client in clients], return_exceptions=True)
+    # Iterate over a copy: ws_handler mutates `clients` concurrently
+    await asyncio.gather(*[client.send(payload) for client in list(clients)], return_exceptions=True)
+
+
+def _ws_request_headers(websocket):
+    """Headers of the WS upgrade request (compatible with old and new websockets APIs)."""
+    request = getattr(websocket, "request", None)
+    if request is not None and hasattr(request, "headers"):
+        return request.headers
+    return getattr(websocket, "request_headers", {})
+
 
 async def ws_handler(websocket):
     global active_query_task, last_state
+
+    headers = _ws_request_headers(websocket)
+    cookie_header = headers.get("Cookie", "") if headers else ""
+    if not is_authorized(cookie_header):
+        logger.warning("Rejected unauthenticated WebSocket connection")
+        await websocket.close(4001, "Unauthorized")
+        return
+
     clients.add(websocket)
     logger.info(f"WebSocket client connected. Total clients: {len(clients)}")
-    
+
     # Sync current state to newly connected client
     try:
         await websocket.send(json.dumps({
             "type": "sync",
             "state": last_state
         }))
-        
+
         async for message in websocket:
-            data = json.loads(message)
+            try:
+                data = json.loads(message)
+            except json.JSONDecodeError:
+                continue
             msg_type = data.get("type")
 
             if msg_type == "query":
                 prompt = data.get("prompt", "")
                 research_mode = data.get("researchMode", True)
-                await handle_query_request(prompt, research_mode)
+                history = data.get("history") or []
+                file_paths = data.get("filePaths") or []
+                inject_context = data.get("injectContext", True)
+                channel = data.get("channel", "common")
+                await handle_query_request(prompt, research_mode, history, file_paths, inject_context, channel)
+
+            elif msg_type == "command":
+                await handle_command_request(
+                    data.get("command"), data.get("provider"),
+                    category=data.get("category"), name=data.get("name"),
+                    history=data.get("history") or [],
+                )
 
             elif msg_type == "stop":
                 await handle_stop_request()
@@ -169,12 +1505,97 @@ async def ws_handler(websocket):
     except websockets.exceptions.ConnectionClosed:
         pass
     finally:
-        clients.remove(websocket)
+        clients.discard(websocket)
         logger.info(f"WebSocket client disconnected. Remaining: {len(clients)}")
 
-async def handle_query_request(prompt: str, research_mode: bool = True):
+
+def build_context_prompt(prompt: str, history: list) -> str:
+    """Prepend recent conversation history so the agent has memory."""
+    if not history:
+        return prompt
+    # Drop the duplicate tail if the client included the current prompt in history
+    history_to_format = history[:-1] if (
+        history[-1].get("sender") == "user" and history[-1].get("text") == prompt
+    ) else history
+    if not history_to_format:
+        return prompt
+    formatted_lines = []
+    for msg in history_to_format[-12:]:  # last 12 turns: keep provider context manageable
+        role = "User" if msg.get("sender") == "user" else "Assistant"
+        formatted_lines.append(f"{role}: {msg.get('text', '')}")
+    formatted_history = "\n".join(formatted_lines)
+    return f"[Recent Channel History:\n{formatted_history}]\n\nUser's prompt: {prompt}"
+
+
+def validate_upload_paths(file_paths) -> list:
+    """Only accept attachment paths that actually live inside the uploads directory."""
+    safe = []
+    try:
+        upload_root = UPLOAD_DIR.resolve()
+    except OSError:
+        return safe
+    for p in file_paths or []:
+        try:
+            resolved = Path(p).resolve()
+            if resolved.is_file() and upload_root in resolved.parents:
+                safe.append(str(resolved))
+        except (OSError, ValueError):
+            continue
+    return safe
+
+
+def extract_file_outputs(answer: str, extra_paths=None) -> list:
+    """Collect files referenced in the answer (or produced by the query) that exist
+    inside the workspace, for inline download cards in the chat."""
+    files, seen = [], set()
+    candidates = list(extra_paths or [])
+    if answer:
+        # Windows paths may contain spaces (this workspace does), so match greedily
+        # within the line and trim trailing words until an existing file is found.
+        for m in re.finditer(r"[A-Za-z]:[\\/][^\r\n'\"`<>|*?]+", answer):
+            raw = m.group(0).rstrip(".,;:!?)`*")
+            while raw:
+                if Path(raw).is_file():
+                    candidates.append(raw)
+                    break
+                trimmed = raw.rstrip()
+                idx = trimmed.rfind(" ")
+                if idx == -1:
+                    break
+                raw = trimmed[:idx].rstrip(".,;:!?)`*")
+    for cand in candidates:
+        try:
+            p = Path(cand).resolve()
+            if not p.is_file():
+                continue
+            rel = p.relative_to(WORKSPACE_ROOT)
+        except (OSError, ValueError):
+            continue
+        rel_str = str(rel).replace("\\", "/")
+        if rel_str in seen:
+            continue
+        seen.add(rel_str)
+        files.append({"name": p.name, "path": rel_str})
+    return files
+
+
+async def handle_query_request(prompt: str, research_mode: bool = True,
+                               history: list = None, file_paths: list = None,
+                               inject_context: bool = True, channel: str = "common"):
     global active_query_task, last_state
     if not prompt:
+        return
+
+    # Fallback slash-command routing (the frontend normally pre-parses these)
+    cmd_match = COMMAND_RE.match(prompt.strip())
+    if cmd_match:
+        cmd = cmd_match.group(1).lower()
+        if cmd == "skill-save":
+            # Fallback path has the client's history available — pass it through
+            await handle_command_request(cmd, None, category=cmd_match.group(2),
+                                         name=cmd_match.group(3), history=history or [])
+        else:
+            await handle_command_request(cmd, cmd_match.group(2))
         return
 
     async with active_query_lock:
@@ -186,6 +1607,9 @@ async def handle_query_request(prompt: str, research_mode: bool = True):
             })
             return
 
+        context_prompt = build_context_prompt(prompt, history or [])
+        safe_files = validate_upload_paths(file_paths)
+
         # Reset state cache
         last_state = {
             "step": "starting",
@@ -196,7 +1620,40 @@ async def handle_query_request(prompt: str, research_mode: bool = True):
 
         # Spawn AgentRuntime in background task
         loop = asyncio.get_running_loop()
-        active_query_task = loop.create_task(run_agent_workflow(prompt, research_mode))
+        active_query_task = loop.create_task(
+            run_collaborative_turn_loop(prompt, research_mode, history or [], safe_files, inject_context, channel)
+        )
+
+
+async def handle_command_request(cmd_type: str, provider: str = None,
+                                 category: str = None, name: str = None,
+                                 history: list = None):
+    global active_query_task, last_state
+    if cmd_type not in ("login", "verify", "invalidate", "new-chat", "skill-save"):
+        await broadcast({"type": "error", "message": f"Unknown command: {cmd_type}"})
+        return
+
+    async with active_query_lock:
+        if active_query_task and not active_query_task.done():
+            await broadcast({
+                "type": "error",
+                "message": "An agent is already running a query. Please wait."
+            })
+            return
+
+        last_state = {
+            "step": "starting",
+            "steps": {},
+            "logs": []
+        }
+        await broadcast({"type": "state", "state": last_state})
+
+        loop = asyncio.get_running_loop()
+        if cmd_type == "skill-save":
+            active_query_task = loop.create_task(run_skill_save_workflow(category, name, history or []))
+        else:
+            active_query_task = loop.create_task(run_command_workflow(cmd_type, provider))
+
 
 async def handle_stop_request():
     global active_query_task, last_state
@@ -204,7 +1661,7 @@ async def handle_stop_request():
         if active_query_task and not active_query_task.done():
             logger.info("Cancelling active query task...")
             active_query_task.cancel()
-            
+
             last_state["step"] = "cancelled"
             last_state["logs"].append("Query cancelled by user.")
             await broadcast({
@@ -218,9 +1675,112 @@ async def handle_stop_request():
                 "message": "No query is currently running."
             })
 
-async def run_agent_workflow(prompt: str, research_mode: bool = True):
+async def run_collaborative_turn_loop(prompt: str, research_mode: bool,
+                                     history: list, file_paths: list,
+                                     inject_context: bool, channel: str):
+    global active_query_task, last_state
+    
+    if channel != "common":
+        await run_single_bot_turn(prompt, research_mode, build_context_prompt(prompt, history), file_paths, inject_context, bot=channel)
+        return
+
+    # Collaborative Mode (Common Room)
+    lower_prompt = prompt.lower()
+    active_bot = "gateway"  # default
+    if any(m in lower_prompt for m in ("@minkook", "@gateway")):
+        active_bot = "gateway"
+    elif any(m in lower_prompt for m in ("@fashion", "@openclaw")):
+        active_bot = "openclaw"
+    elif any(m in lower_prompt for m in ("@bridge", "@roket")):
+        active_bot = "bridge"
+
+    visited_bots = set()
+    current_prompt = prompt
+    current_history = list(history or [])
+    
+    for hop in range(1, 5):
+        visited_bots.add(active_bot)
+        
+        # Build context prompt with the updated history
+        context_prompt = build_context_prompt(current_prompt, current_history)
+        
+        try:
+            answer = await run_single_bot_turn(
+                current_prompt, research_mode, context_prompt,
+                file_paths if hop == 1 else [],  # only pass uploaded files on first hop
+                inject_context, active_bot
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.exception(f"Error in collaborative turn for {active_bot}")
+            await broadcast({
+                "type": "error",
+                "message": f"Turn execution for {active_bot} failed: {e}"
+            })
+            break
+            
+        if not answer:
+            break
+
+        # Append this bot's response to current_history so the next bot sees it
+        current_history.append({"sender": "agent", "text": answer, "bot": active_bot})
+        
+        # Scan the response for mentions of other bots
+        lower_answer = answer.lower()
+        next_bot = None
+        if any(m in lower_answer for m in ("@minkook", "@gateway")):
+            next_bot = "gateway"
+        elif any(m in lower_answer for m in ("@fashion", "@openclaw")):
+            next_bot = "openclaw"
+        elif any(m in lower_answer for m in ("@bridge", "@roket")):
+            next_bot = "bridge"
+            
+        if next_bot and next_bot not in visited_bots:
+            active_bot = next_bot
+            current_prompt = answer  # the next bot responds to this bot's output
+            await asyncio.sleep(2.0)
+        else:
+            break
+
+
+async def run_single_bot_turn(prompt: str, research_mode: bool = True,
+                             context_prompt: str = None, file_paths: list = None,
+                             inject_context: bool = True, bot: str = None) -> str:
     global last_state, shared_browser_mgr
     from ..agent_runtime import AgentRuntime
+
+    bot_key = (bot or "gateway").lower()
+    bot_configs = {
+        "gateway": {
+            "name": "gateway",
+            "model": None,
+            "system": "You are Im Minkook, the Gateway orchestrator of this bot network. Be concise, authoritative, and direct. You coordinate between the user and other agents."
+        },
+        "openclaw": {
+            "name": "openclaw",
+            "model": "cerebras/gpt-oss-120b",
+            "system": "You are FASHION, the OpenClaw agent in this network. You specialize in web research, Cerebras LLM integration, and automation. Style: analytical, modern, and precise."
+        },
+        "bridge": {
+            "name": "bridge",
+            "model": "opencode/big-pickle",
+            "system": "You are Bridge (RoketPunchaBluu), the bridge executor bot in this network. You specialize in direct execution, software engineering, local files access, and local research. Style: helpful, direct, and technically precise."
+        }
+    }
+
+    bot_cfg = bot_configs.get(bot_key, bot_configs["gateway"])
+    model_name = bot_cfg["model"]
+    system_prompt = bot_cfg["system"]
+
+    # Apply persisted model override from the Bot Customization Editor.
+    override = get_bot_override(bot_key)
+    override_model = (override.get("model") or "").strip()
+    if override_model:
+        model_name = override_model
+        last_state.setdefault("logs", []).append(
+            f"Model override active for {bot_cfg['name'].upper()}: {override_model}"
+        )
 
     if shared_browser_mgr:
         browser_mgr = shared_browser_mgr
@@ -228,62 +1788,83 @@ async def run_agent_workflow(prompt: str, research_mode: bool = True):
         from ..browser_manager import BrowserManager
         browser_mgr = BrowserManager()
 
+    effective_prompt = context_prompt or prompt
+    if system_prompt:
+        effective_prompt = f"[System Identity: {system_prompt}]\n\n{effective_prompt}"
+
+    if inject_context:
+        hermes_ctx = build_hermes_context()
+        if hermes_ctx:
+            effective_prompt = f"[Hermes System Context:\n{hermes_ctx}]\n\n{effective_prompt}"
+            last_state["logs"].append(f"Hermes context injected ({len(hermes_ctx)} chars)")
+
+    last_state["bot"] = bot_cfg["name"]
+
     if not research_mode:
-        # Research Mode OFF: Bypass browser automation entirely and query local OpenCode agent
         from ..opencode_client import OpenCodeClient
         try:
-            last_state["logs"].append(f"Starting task (Research Mode: OFF) for: '{prompt}'")
+            last_state["logs"].append(f"Starting task (Research Mode: OFF, Bot: {bot_cfg['name'].upper()}) for: '{prompt}'")
             await broadcast({"type": "state", "state": last_state})
 
             # Task Board active step
-            now = asyncio.get_event_loop().time()
+            now = asyncio.get_running_loop().time()
             last_state["steps"]["LOCAL_AGENT"] = {
                 "status": "active",
                 "emoji": "🤖",
-                "message": "querying local OpenCode agent...",
+                "message": f"querying agent {bot_cfg['name'].upper()}...",
                 "duration": 0.0
             }
             last_state["step"] = "running"
             await broadcast({"type": "state", "state": last_state})
 
-            client = OpenCodeClient.from_config(browser_mgr.config)
-            messages = await client.complete(
-                prompt,
-                timeout=60,
-                poll_count=30,
-                poll_interval=2.0,
-            )
+            local_prompt = effective_prompt
+            if file_paths:
+                attached = "\n".join(file_paths)
+                local_prompt = f"{effective_prompt}\n\n[Attached files on disk:\n{attached}]"
 
-            answer = ""
-            for msg in messages:
-                info = msg.get("info", {})
-                if info.get("role") != "assistant":
-                    continue
-                for part in msg.get("parts", []):
-                    if part.get("type") == "text":
-                        answer = part.get("text", "").strip()
+            if bot_key == "openclaw":
+                answer = await query_cerebras_direct(local_prompt)
+            else:
+                client = OpenCodeClient.from_config(browser_mgr.config, model_name=model_name)
+                messages = await client.complete(
+                    local_prompt,
+                    timeout=120,
+                    poll_count=60,
+                    poll_interval=2.0,
+                )
+
+                answer = ""
+                for msg in messages:
+                    info = msg.get("info", {})
+                    if info.get("role") != "assistant":
+                        continue
+                    for part in msg.get("parts", []):
+                        if part.get("type") == "text":
+                            answer = part.get("text", "").strip()
+                            break
+                    if answer:
                         break
-                if answer:
-                    break
 
             if not answer:
-                answer = "Local agent returned an empty response."
+                answer = "Agent returned an empty response."
 
             last_state["steps"]["LOCAL_AGENT"]["status"] = "success"
-            last_state["steps"]["LOCAL_AGENT"]["duration"] = round(asyncio.get_event_loop().time() - now, 1)
+            last_state["steps"]["LOCAL_AGENT"]["duration"] = round(asyncio.get_running_loop().time() - now, 1)
             last_state["step"] = "complete"
 
             await broadcast({
                 "type": "answer",
                 "answer": answer,
+                "bot": bot_cfg["name"],
+                "files": extract_file_outputs(answer),
                 "state": last_state
             })
-            return
+            return answer
         except asyncio.CancelledError:
-            pass
+            raise
         except Exception as e:
-            logger.exception("Local agent query failed")
-            error_msg = f"Local agent error: {e}"
+            logger.exception("Agent query failed")
+            error_msg = f"Agent error: {e}"
             last_state["step"] = "error"
             last_state["logs"].append(error_msg)
             await broadcast({
@@ -291,15 +1872,68 @@ async def run_agent_workflow(prompt: str, research_mode: bool = True):
                 "message": error_msg,
                 "state": last_state
             })
-            return
+            return ""
 
-    runtime = AgentRuntime(browser_mgr, research_mode=research_mode)
+    if file_paths:
+        try:
+            last_state["logs"].append(
+                f"Starting task (Research Mode: ON, Bot: {bot_cfg['name'].upper()}, {len(file_paths)} attached file(s)) for: '{prompt}'"
+            )
+            await broadcast({"type": "state", "state": last_state})
 
-    # 1. Custom progress callback to broadcast steps and timing
+            now = asyncio.get_running_loop().time()
+            last_state["steps"]["FILE_QUERY"] = {
+                "status": "active",
+                "emoji": "📎",
+                "message": "querying provider with attached files...",
+                "duration": 0.0
+            }
+            last_state["step"] = "running"
+            await broadcast({"type": "state", "state": last_state})
+
+            if bot_key == "openclaw":
+                answer = await query_cerebras_direct(f"{effective_prompt}\n\n[Attached files: {', '.join(file_paths)}]")
+            else:
+                await browser_mgr.start()
+                provider = browser_mgr.select_best_provider()
+                result = await browser_mgr.query(provider, effective_prompt, file_paths=file_paths)
+                if not result.success:
+                    raise RuntimeError(result.error or "Provider query failed")
+                answer = result.response
+
+            duration = round(asyncio.get_running_loop().time() - now, 1)
+            last_state["steps"]["FILE_QUERY"]["status"] = "success"
+            last_state["steps"]["FILE_QUERY"]["duration"] = duration
+            last_state["step"] = "complete"
+            await broadcast({
+                "type": "answer",
+                "answer": answer,
+                "bot": bot_cfg["name"],
+                "files": extract_file_outputs(answer, file_paths),
+                "state": last_state
+            })
+            return answer
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.exception("File query failed")
+            error_msg = f"File query error: {e}"
+            last_state["step"] = "error"
+            if "FILE_QUERY" in last_state["steps"]:
+                last_state["steps"]["FILE_QUERY"]["status"] = "error"
+            last_state["logs"].append(error_msg)
+            await broadcast({
+                "type": "error",
+                "message": error_msg,
+                "state": last_state
+            })
+            return ""
+
+    runtime = AgentRuntime(browser_mgr, model_name=model_name, research_mode=research_mode)
+
     step_start_times = {}
 
     async def progress_callback(emoji: str, message: str, intent=None):
-        # Extract intent name to update the Task Board
         if intent:
             intent_label = intent.value if hasattr(intent, "value") else str(intent).upper()
         else:
@@ -308,22 +1942,19 @@ async def run_agent_workflow(prompt: str, research_mode: bool = True):
         if "switch" in message.lower() or "fail" in message.lower():
             intent_label = "SYSTEM"
 
-        now = asyncio.get_event_loop().time()
-        elapsed = 0.0
-        
-        # Calculate time elapsed for the previous active step
+        now = asyncio.get_running_loop().time()
+
         active_step = None
         for step_name, step_data in list(last_state["steps"].items()):
             if step_data.get("status") == "active":
                 active_step = step_name
                 break
-        
+
         if active_step:
             prev_start = step_start_times.get(active_step, now)
             last_state["steps"][active_step]["status"] = "success"
             last_state["steps"][active_step]["duration"] = round(now - prev_start, 1)
 
-        # Mark new step as active
         step_start_times[intent_label] = now
         last_state["steps"][intent_label] = {
             "status": "active",
@@ -331,40 +1962,41 @@ async def run_agent_workflow(prompt: str, research_mode: bool = True):
             "message": message,
             "duration": 0.0
         }
-        
+
         log_line = f"{emoji} [{intent_label}] {message}"
         last_state["logs"].append(log_line)
         last_state["step"] = "running"
-        
+        last_state["bot"] = bot_cfg["name"]
+
         await broadcast({
             "type": "state",
             "state": last_state
         })
 
-    # 2. Execute the engine
     try:
-        last_state["logs"].append(f"Starting task (Research Mode: {'ON' if research_mode else 'OFF'}) for: '{prompt}'")
+        last_state["logs"].append(f"Starting task (Research Mode: {'ON' if research_mode else 'OFF'}, Bot: {bot_cfg['name'].upper()}) for: '{prompt}'")
         await broadcast({"type": "state", "state": last_state})
-        
-        answer = await runtime.run(prompt, progress_callback=progress_callback)
-        
-        # Finalize the last active step duration
-        now = asyncio.get_event_loop().time()
+
+        answer = await runtime.run(effective_prompt, progress_callback=progress_callback)
+
+        now = asyncio.get_running_loop().time()
         for step_name, step_data in list(last_state["steps"].items()):
             if step_data.get("status") == "active":
                 prev_start = step_start_times.get(step_name, now)
                 last_state["steps"][step_name]["status"] = "success"
                 last_state["steps"][step_name]["duration"] = round(now - prev_start, 1)
-        
+
         last_state["step"] = "complete"
         await broadcast({
             "type": "answer",
             "answer": answer,
+            "bot": bot_cfg["name"],
+            "files": extract_file_outputs(answer),
             "state": last_state
         })
+        return answer
     except asyncio.CancelledError:
-        # Handled in stop request
-        pass
+        raise
     except Exception as e:
         logger.exception("AgentRuntime execution failed")
         error_msg = f"Crash: {e}"
@@ -375,6 +2007,255 @@ async def run_agent_workflow(prompt: str, research_mode: bool = True):
             "message": error_msg,
             "state": last_state
         })
+        return ""
+
+
+async def run_agent_workflow(prompt: str, research_mode: bool = True,
+                             context_prompt: str = None, file_paths: list = None,
+                             inject_context: bool = True, bot: str = None):
+    await run_single_bot_turn(prompt, research_mode, context_prompt, file_paths, inject_context, bot)
+
+
+async def run_command_workflow(cmd_type: str, provider: str = None):
+    global last_state, shared_browser_mgr
+
+    last_state = {
+        "step": "running",
+        "steps": {
+            "COMMAND": {
+                "status": "active",
+                "emoji": "⚙️",
+                "message": f"Executing {cmd_type} command...",
+                "duration": 0.0
+            }
+        },
+        "logs": [f"Executing inline command: {cmd_type} (provider: {provider or 'auto'})"]
+    }
+    await broadcast({"type": "state", "state": last_state})
+
+    now = asyncio.get_running_loop().time()
+    try:
+        if shared_browser_mgr is None:
+            from ..browser_manager import BrowserManager
+            shared_browser_mgr = BrowserManager()
+        await shared_browser_mgr.start()  # no-op if already running
+
+        # Validate against the live adapter registry, not a hardcoded list
+        valid_providers = list(shared_browser_mgr.adapters.keys())
+        provider_list = ", ".join(f"`{p}`" for p in valid_providers)
+
+        if cmd_type == "login":
+            if not provider or provider.lower() not in valid_providers:
+                answer = f"❌ Please specify a valid provider: {provider_list} (e.g. `/login gemini`)."
+            else:
+                prov = provider.lower()
+                last_state["logs"].append(
+                    f"⏳ Launching manual login window for {prov.upper()}. "
+                    "Log in on the host machine — you have 5 minutes..."
+                )
+                await broadcast({"type": "state", "state": last_state})
+
+                success = await shared_browser_mgr.login(prov)
+                if success:
+                    answer = f"✅ Successfully logged in and updated session for **{prov.upper()}**!"
+                else:
+                    answer = f"❌ Login failed or timed out for **{prov.upper()}**."
+
+        elif cmd_type == "verify":
+            last_state["logs"].append("⏳ Checking browser session health...")
+            await broadcast({"type": "state", "state": last_state})
+
+            status = await shared_browser_mgr.verify_sessions()
+            if provider:
+                prov = provider.lower()
+                prov_status = status.get(prov, "unknown")
+                answer = f"### Session status for **{prov.upper()}**:\n- **Status**: `{prov_status}`"
+            else:
+                lines = [f"- **{k.upper()}**: `{v}`" for k, v in status.items()]
+                answer = "### Browser Session Health Status:\n" + "\n".join(lines)
+
+        elif cmd_type == "invalidate":
+            if not provider or provider.lower() not in valid_providers:
+                answer = f"❌ Please specify a valid provider: {provider_list} (e.g. `/invalidate gemini`)."
+            else:
+                prov = provider.lower()
+                await shared_browser_mgr.session_manager.invalidate(prov)
+                answer = f"✅ Session invalidated for **{prov.upper()}**."
+
+        elif cmd_type == "new-chat":
+            if not provider or provider.lower() not in valid_providers:
+                provider = shared_browser_mgr.select_best_provider()
+
+            if not provider:
+                answer = "❌ No healthy browser provider available to start a new chat."
+            else:
+                prov = provider.lower()
+                last_state["logs"].append(f"⏳ Starting fresh conversation for {prov.upper()}...")
+                await broadcast({"type": "state", "state": last_state})
+
+                result = await shared_browser_mgr.query(prov, "Hello", new_conversation=True)
+                if result.success:
+                    answer = f"✅ Started a fresh conversation for **{prov.upper()}**."
+                else:
+                    answer = f"❌ Failed to start new chat: {result.error}"
+        else:
+            answer = f"Unknown command type: {cmd_type}"
+
+        last_state["steps"]["COMMAND"]["status"] = "success"
+        last_state["steps"]["COMMAND"]["duration"] = round(asyncio.get_running_loop().time() - now, 1)
+        last_state["step"] = "complete"
+        await broadcast({
+            "type": "answer",
+            "answer": answer,
+            "state": last_state
+        })
+
+    except asyncio.CancelledError:
+        # Broadcast the cancelled state, then re-raise so the task is marked cancelled
+        last_state["step"] = "cancelled"
+        last_state["steps"]["COMMAND"]["status"] = "error"
+        await broadcast({"type": "state", "state": last_state})
+        raise
+    except Exception as e:
+        logger.exception(f"Command {cmd_type} execution failed")
+        error_msg = f"Command error: {e}"
+        last_state["step"] = "error"
+        last_state["steps"]["COMMAND"]["status"] = "error"
+        last_state["steps"]["COMMAND"]["duration"] = round(asyncio.get_running_loop().time() - now, 1)
+        last_state["logs"].append(error_msg)
+        await broadcast({
+            "type": "error",
+            "message": error_msg,
+            "state": last_state
+        })
+
+async def run_skill_save_workflow(category: str, name: str, history: list):
+    """/skill-save <category> <name>: distill the active conversation into a
+    SKILL.md via the local OpenCode agent and write it into the shared catalog."""
+    global last_state, shared_browser_mgr
+
+    last_state = {
+        "step": "running",
+        "steps": {
+            "SKILL_SAVE": {
+                "status": "active",
+                "emoji": "📚",
+                "message": f"Distilling conversation into skill '{name or '?'}'...",
+                "duration": 0.0
+            }
+        },
+        "logs": [f"Executing inline command: skill-save (category: {category}, name: {name})"]
+    }
+    await broadcast({"type": "state", "state": last_state})
+
+    now = asyncio.get_running_loop().time()
+    try:
+        category_clean = (category or "").strip().lower()
+        name_clean = (name or "").strip().lower()
+
+        if not SKILL_NAME_RE.match(category_clean) or not SKILL_NAME_RE.match(name_clean):
+            answer = ("❌ Usage: `/skill-save <category> <name>` — lowercase letters, digits, "
+                      "hyphens/underscores only (e.g. `/skill-save devops port-debugging`).")
+        elif not history:
+            answer = "❌ No conversation context to distill — run `/skill-save` inside a conversation with messages."
+        else:
+            # Containment: names are already charset-restricted, but verify anyway
+            dest_dir = (SKILLS_DIR / category_clean / name_clean).resolve()
+            if SKILLS_DIR.resolve() not in dest_dir.parents:
+                raise PermissionError("Skill path escapes the skills directory")
+
+            transcript = "\n\n".join(
+                f"{'User' if m.get('sender') == 'user' else 'Assistant'}: {m.get('text', '')}"
+                for m in history if m.get("text")
+            )
+            distill_prompt = (
+                "Distill the following conversation into a reusable agent skill document.\n"
+                "Output ONLY the raw contents of a SKILL.md file — no commentary, no code fences.\n"
+                "It MUST start with YAML frontmatter delimited by --- lines containing exactly these keys:\n"
+                f"name: {name_clean}\n"
+                "description: \"<one concise sentence describing what the skill does>\"\n"
+                "version: 1.0.0\n"
+                "author: Hermes Agent\n"
+                f"tags: [{category_clean}]\n"
+                "After the frontmatter, write the skill body: purpose, step-by-step procedure, "
+                "commands/snippets that worked, and pitfalls to avoid — distilled from what actually "
+                "succeeded in the conversation, not a summary of the chat.\n\n"
+                f"Conversation transcript:\n{transcript}"
+            )
+
+            from ..opencode_client import OpenCodeClient
+            if shared_browser_mgr:
+                browser_mgr = shared_browser_mgr
+            else:
+                from ..browser_manager import BrowserManager
+                browser_mgr = BrowserManager()
+
+            last_state["logs"].append("⏳ Asking the local agent to distill the conversation...")
+            await broadcast({"type": "state", "state": last_state})
+
+            client = OpenCodeClient.from_config(browser_mgr.config)
+            messages = await client.complete(distill_prompt, timeout=90, poll_count=45, poll_interval=2.0)
+
+            skill_md = ""
+            for msg in messages:
+                if msg.get("info", {}).get("role") != "assistant":
+                    continue
+                for part in msg.get("parts", []):
+                    if part.get("type") == "text":
+                        skill_md = part.get("text", "").strip()
+                        break
+                if skill_md:
+                    break
+
+            # Strip code fences if the model wrapped the document anyway
+            if skill_md.startswith("```"):
+                skill_md = re.sub(r"^```[a-zA-Z]*\r?\n", "", skill_md)
+                skill_md = re.sub(r"\r?\n```\s*$", "", skill_md)
+                skill_md = skill_md.strip()
+
+            if not skill_md:
+                answer = "❌ Local agent returned an empty skill document. Try again."
+            else:
+                if not skill_md.startswith("---"):
+                    skill_md = (
+                        f"---\nname: {name_clean}\n"
+                        f"description: \"Distilled from a Web UI conversation\"\n"
+                        f"version: 1.0.0\nauthor: Hermes Agent\ntags: [{category_clean}]\n---\n\n"
+                    ) + skill_md
+                dest_dir.mkdir(parents=True, exist_ok=True)
+                if not skill_md.endswith("\n"):
+                    skill_md += "\n"
+                atomic_write_text(dest_dir / "SKILL.md", skill_md)
+                _SKILLS_CACHE["data"] = None  # next /api/skills scan picks up the new skill
+                write_bus_message(
+                    "webui", "gateway", status="done",
+                    task=f"skill-save {category_clean}/{name_clean}",
+                    output=f"New skill written to skills/{category_clean}/{name_clean}/SKILL.md",
+                )
+                rel = f"{category_clean}/{name_clean}/SKILL.md"
+                answer = (
+                    f"✅ Skill saved to `skills/{rel}` — all three bots share this catalog and will "
+                    f"pick it up automatically.\n\nPreview:\n```markdown\n{skill_md[:600]}\n```"
+                )
+
+        last_state["steps"]["SKILL_SAVE"]["status"] = "success"
+        last_state["steps"]["SKILL_SAVE"]["duration"] = round(asyncio.get_running_loop().time() - now, 1)
+        last_state["step"] = "complete"
+        await broadcast({"type": "answer", "answer": answer, "state": last_state})
+
+    except asyncio.CancelledError:
+        last_state["step"] = "cancelled"
+        last_state["steps"]["SKILL_SAVE"]["status"] = "error"
+        await broadcast({"type": "state", "state": last_state})
+        raise
+    except Exception as e:
+        logger.exception("skill-save failed")
+        error_msg = f"Skill save error: {e}"
+        last_state["step"] = "error"
+        last_state["steps"]["SKILL_SAVE"]["status"] = "error"
+        last_state["steps"]["SKILL_SAVE"]["duration"] = round(asyncio.get_running_loop().time() - now, 1)
+        last_state["logs"].append(error_msg)
+        await broadcast({"type": "error", "message": error_msg, "state": last_state})
 
 # ---------------------------------------------------------------------------
 # Main startup orchestration
@@ -385,7 +2266,11 @@ async def start_webui_server(browser_mgr_instance=None):
     global shared_browser_mgr
     shared_browser_mgr = browser_mgr_instance
     logger.info("Initializing Web UI server...")
-    
+    if WEBUI_PIN:
+        logger.info("PIN authentication ENABLED (WEBUI_PIN is set)")
+    else:
+        logger.warning("PIN authentication DISABLED — set WEBUI_PIN before exposing to the internet")
+
     # 1. Start HTTP Server thread
     http_thread = threading.Thread(target=run_http_server, daemon=True)
     http_thread.start()
