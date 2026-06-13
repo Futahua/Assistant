@@ -182,8 +182,33 @@ class BrowserManager:
         self._agent_context = None
         self._agent_lock = asyncio.Lock()
 
+        self.on_page_created_callbacks = set()
+
         self._initialized = True
         logger.info("BrowserManager initialized successfully")
+
+    def _register_context_listeners(self, context) -> None:
+        """Register listeners on a BrowserContext (such as 'page' creation) to notify callbacks."""
+        if not context:
+            return
+        try:
+            context.on("page", self._handle_page_created)
+        except Exception as e:
+            logger.error("Failed to register context page listener: %s", e)
+
+    def _handle_page_created(self, page) -> None:
+        """Invoke all registered callbacks when a new page is created in any context."""
+        logger.debug("BrowserManager: Page created in a context: %s", page)
+        for callback in list(self.on_page_created_callbacks):
+            try:
+                if asyncio.iscoroutinefunction(callback):
+                    loop = asyncio.get_running_loop()
+                    if not loop.is_closed():
+                        loop.create_task(callback(page))
+                else:
+                    callback(page)
+            except Exception as e:
+                logger.error("Error in on_page_created callback: %s", e)
 
     async def start(self) -> None:
         """Launch the Playwright contexts with persistent user data directories."""
@@ -221,6 +246,7 @@ class BrowserManager:
             try:
                 context = await self.session_manager.get_context(self.playwright, provider)
                 self.contexts[provider] = context
+                self._register_context_listeners(context)
                 logger.info("[%s] Persistent browser context created", provider)
             except Exception as e:
                 logger.exception("[%s] Failed to create persistent context: %s", provider, e)
@@ -286,6 +312,7 @@ class BrowserManager:
                 # Fallback context creation
                 context = await self.session_manager.get_context(self.playwright, provider)
                 self.contexts[provider] = context
+                self._register_context_listeners(context)
 
             try:
                 page = await context.new_page()
@@ -304,6 +331,7 @@ class BrowserManager:
                     if not context:
                         context = await self.session_manager.get_context(self.playwright, provider)
                         self.contexts[provider] = context
+                        self._register_context_listeners(context)
                     page = await context.new_page()
                     await page.bring_to_front()
                     await apply_stealth(page)
@@ -357,6 +385,7 @@ class BrowserManager:
             await apply_stealth(page)
             await page.bring_to_front()
             logger.info("Agent page created in %s context (reuse)", reuse_provider)
+            self._agent_page = page
             return page
 
         # Fall back to the dedicated persistent agent context
@@ -371,6 +400,7 @@ class BrowserManager:
                 args=list(STEALTH_ARGS) + ["--remote-debugging-port=9228"],
                 ignore_default_args=["--no-startup-window"],
             )
+            self._register_context_listeners(self._agent_context)
 
         if self._agent_page is None or self._agent_page.is_closed():
             self._agent_page = await self._agent_context.new_page()
@@ -528,6 +558,7 @@ class BrowserManager:
             viewport={"width": 1920, "height": 1080},
             ignore_default_args=["--no-startup-window"],
         )
+        self._register_context_listeners(context)
         
         page = await context.new_page()
         await apply_stealth(page)
@@ -556,6 +587,7 @@ class BrowserManager:
         if success:
             try:
                 self.contexts[provider] = await self.session_manager.get_context(self.playwright, provider)
+                self._register_context_listeners(self.contexts[provider])
                 logger.info("[%s] Recreated context in default mode after successful login", provider)
             except Exception as e:
                 logger.error("[%s] Failed to recreate context after login: %s", provider, e)

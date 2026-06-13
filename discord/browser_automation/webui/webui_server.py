@@ -936,6 +936,9 @@ class ScreencastManager:
         # Cancel any prior follow watcher before re-arming (outside the lock —
         # the watcher may be awaiting it).
         await self._cancel_follow_watcher()
+        if shared_browser_mgr is not None:
+            shared_browser_mgr.on_page_created_callbacks.discard(self._on_new_page_event)
+
         async with self._lock:
             # Tear down any existing session first (e.g. switching pages).
             await self._teardown_session_locked()
@@ -958,6 +961,9 @@ class ScreencastManager:
             self._frames_sent = 0
             if self._follow:
                 self._ensure_follow_watcher()
+                if shared_browser_mgr is not None:
+                    shared_browser_mgr.on_page_created_callbacks.add(self._on_new_page_event)
+
             await broadcast({"type": "screencast_started", "provider": chosen,
                              "following": self._follow})
             return {"ok": True, "provider": chosen}
@@ -1005,12 +1011,18 @@ class ScreencastManager:
             return False, f"startScreencast failed: {e}"
         return True, None
 
+    async def _on_new_page_event(self, page) -> None:
+        """Called when a new page is created in any context. Trigger instant recheck."""
+        loop = self._loop
+        if loop is not None and not loop.is_closed():
+            loop.create_task(self._reattach_if_needed())
+
     def _ensure_follow_watcher(self) -> None:
         """Start the follow watcher task if not already running."""
         if self._follow_task is None or self._follow_task.done():
             self._follow_task = asyncio.get_running_loop().create_task(self._follow_loop())
 
-    async def _follow_loop(self, poll_interval: float = 1.0) -> None:
+    async def _follow_loop(self, poll_interval: float = 10.0) -> None:
         """Re-attach the screencast to the agent's active page as it changes."""
         while self._follow and self._session is not None:
             try:
@@ -1097,6 +1109,8 @@ class ScreencastManager:
     async def _stop_locked(self) -> None:
         """Tear down the session AND exit follow mode. Caller holds the lock."""
         self._follow = False
+        if shared_browser_mgr is not None:
+            shared_browser_mgr.on_page_created_callbacks.discard(self._on_new_page_event)
         await self._teardown_session_locked()
 
     async def _stop_locked_keep_follow(self) -> None:
