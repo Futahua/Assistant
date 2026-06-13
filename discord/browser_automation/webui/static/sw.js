@@ -1,4 +1,4 @@
-const CACHE_NAME = 'research-assistant-v1.4.5';
+const CACHE_NAME = 'research-assistant-v1.4.6';
 const ASSETS = [
   './',
   './index.html',

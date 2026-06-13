@@ -2523,3 +2523,27 @@ input:checked + .slider:before {
 }
 
 .automation-viewer-status.viewer-status-error { color: var(--accent-red, #a84343); }
+
+/* Live screencast controls (Issue F) */
+.automation-viewer-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Active "LIVE STREAM" toggle: inverted block with a pulsing record dot. */
+.action-trigger-btn.streaming {
+  background-color: var(--accent-red, #a84343);
+  color: var(--canvas-bg);
+  border-color: var(--ink-black);
+}
+
+.action-trigger-btn.streaming:hover {
+  background-color: var(--accent-red, #a84343);
+  box-shadow: 2px 2px 0 var(--ink-black);
+}
+
+.automation-viewer-status::first-letter {
+  /* The "●" LIVE marker reads in red while streaming. */
+  color: inherit;
+}

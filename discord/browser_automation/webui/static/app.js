@@ -1643,7 +1643,7 @@
     }
 
     function handleWebSocketMessage(data) {
-        if (data.type === 'sync') { handleStateSync(data.state); if (data.consoles) seedBotConsoles(data.consoles); }
+        if (data.type === 'sync') { handleStateSync(data.state); if (data.consoles) seedBotConsoles(data.consoles); if (data.screencast) applyScreencastStatus(data.screencast); }
         else if (data.type === 'state') handleStateUpdate(data.state);
         else if (data.type === 'answer') { typewriteAnswerInPlaceholder(data.answer, true, data.files || null, data.bot || null); if (data.state) handleStateUpdate(data.state); }
         else if (data.type === 'error') { appendSystemMessage(`Error: ${data.message}`); if (data.state) handleStateUpdate(data.state); }
@@ -1653,6 +1653,11 @@
         else if (data.type === 'browser_frame') renderBrowserFrame(data);
         else if (data.type === 'browser_frame_error') setAutomationViewerStatus(data.message || 'Capture failed.', true);
         else if (data.type === 'action_result') handleActionResult(data);
+        // ── Live CDP screencast (Issue F) ───────────────────────────────────
+        else if (data.type === 'screencast_frame') renderScreencastFrame(data);
+        else if (data.type === 'screencast_started') setScreencastActive(true, data.provider);
+        else if (data.type === 'screencast_stopped') setScreencastActive(false);
+        else if (data.type === 'screencast_error') { setScreencastActive(false); setAutomationViewerStatus(data.message || 'Screencast error.', true); }
     }
 
     function handleStateSync(state) {
@@ -2669,8 +2674,74 @@
             setAutomationViewerStatus('WebSocket disconnected.', true);
             return;
         }
+        // A live screencast already paints the viewport; a one-off capture would
+        // just fight it for the status line. No-op while streaming.
+        if (screencastActive) {
+            setAutomationViewerStatus('Stream is live — stop it to capture a still.', false);
+            return;
+        }
         setAutomationViewerStatus('Capturing frame…', false);
         socket.send(JSON.stringify({ type: 'capture_browser' }));
+    }
+
+    // ── Live CDP screencast (Issue F) ───────────────────────────────────────
+    let screencastActive = false;
+    let screencastFrameCount = 0;
+
+    // A continuous JPEG frame from Page.startScreencast — render it into the
+    // same viewport <img> the on-demand capture uses.
+    function renderScreencastFrame(data) {
+        const img = document.getElementById('automation-viewer-img');
+        const empty = document.getElementById('automation-viewer-empty');
+        if (img && data.data) {
+            img.src = data.data;
+            img.style.display = 'block';
+            if (empty) empty.style.display = 'none';
+        }
+        screencastFrameCount++;
+        // Throttle the status text update so we don't thrash the DOM per frame.
+        if (screencastFrameCount % 5 === 1) {
+            const provider = (data.provider || 'LIVE').toString().toUpperCase();
+            setAutomationViewerStatus(`● ${provider} — ${screencastFrameCount} frames`, false);
+        }
+    }
+
+    function setScreencastActive(active, provider) {
+        screencastActive = !!active;
+        if (active) screencastFrameCount = 0;
+        const btn = document.getElementById('screencast-toggle-btn');
+        if (btn) {
+            btn.textContent = active ? '⏹ STOP STREAM' : '▶ LIVE STREAM';
+            btn.classList.toggle('streaming', active);
+        }
+        if (active) {
+            setAutomationViewerStatus(`● LIVE ${(provider || '').toString().toUpperCase()}`, false);
+        } else {
+            setAutomationViewerStatus('STREAM STOPPED', false);
+        }
+    }
+
+    // Reconcile the toggle with the server's authoritative status on (re)connect.
+    function applyScreencastStatus(status) {
+        if (!status) return;
+        setScreencastActive(!!status.active, status.provider);
+        if (status.active && typeof status.frames === 'number') {
+            screencastFrameCount = status.frames;
+        }
+    }
+
+    function toggleScreencast() {
+        if (!socket || socket.readyState !== WebSocket.OPEN) {
+            setAutomationViewerStatus('WebSocket disconnected.', true);
+            return;
+        }
+        if (screencastActive) {
+            socket.send(JSON.stringify({ type: 'stop_screencast' }));
+            setAutomationViewerStatus('Stopping stream…', false);
+        } else {
+            socket.send(JSON.stringify({ type: 'start_screencast' }));
+            setAutomationViewerStatus('Starting live stream…', false);
+        }
     }
 
     // Action triggers: restart a bot / capture a frame.
@@ -2695,6 +2766,8 @@
         });
         const capBtn = document.getElementById('automation-capture-btn');
         if (capBtn) capBtn.addEventListener('click', requestBrowserCapture);
+        const streamBtn = document.getElementById('screencast-toggle-btn');
+        if (streamBtn) streamBtn.addEventListener('click', toggleScreencast);
         document.querySelectorAll('.action-trigger-btn[data-restart]').forEach(btn => {
             btn.addEventListener('click', () => triggerBotRestart(btn.dataset.restart));
         });
