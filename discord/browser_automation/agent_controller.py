@@ -1617,12 +1617,42 @@ async def web_do(
             "plan_step_index": plan_step_idx, "start_time": start_time,
         })
 
-        messages = build_decision_prompt(
-            objective, current_url, title, ax, history,
-            step, max_steps, plan_steps, plan_step_idx, current_site_notes,
-            extra_context=notebook_context,
-        )
-        action = await call_llm(messages, browser_mgr, cancel_token, model_name=model_name)
+        # --- Deterministic local step execution (bypass LLM) --------
+        det_executed = False
+        if plan_steps and plan_step_idx < len(plan_steps):
+            det_label = plan_steps[plan_step_idx]
+            parsed = parse_plan_step(det_label)
+            if parsed:
+                det_action = await run_deterministic_step(page, parsed)
+                if det_action:
+                    action = det_action
+                    tool = action.get("tool", "unknown")
+                    params = action.get("params", {})
+                    det_executed = True
+                    logger.info(
+                        "Deterministic step %d: %s → %s",
+                        plan_step_idx + 1, det_label, tool,
+                    )
+                    await progress(
+                        f"\u26a1 Step {step}/{max_steps} \u2014 fast: {det_label}"
+                    )
+                    trace_entries.append(
+                        f"Step {step}: DETERMINISTIC '{det_label}' \u2192 {tool}"
+                    )
+                    history.append(f"[fast] {det_label} \u2192 {tool}")
+                    # Pre-advance plan index for actions that won't trigger
+                    # step_complete (navigate, extract go through execute_action)
+                    if tool not in ("step_complete",):
+                        plan_step_idx += 1
+
+        if not det_executed:
+            # --- Standard LLM decision path ---
+            messages = build_decision_prompt(
+                objective, current_url, title, ax, history,
+                step, max_steps, plan_steps, plan_step_idx, current_site_notes,
+                extra_context=notebook_context,
+            )
+            action = await call_llm(messages, browser_mgr, cancel_token, model_name=model_name)
 
         tool = action.get("tool", "unknown")
         params = action.get("params", {})

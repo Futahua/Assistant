@@ -121,6 +121,94 @@ function Stop-Bot {
 }
 
 # ---------------------------------------------------------------------------
+# OCServer port-level health check helpers
+# ---------------------------------------------------------------------------
+function Test-PortListening {
+    param([int]$Port, [int]$TimeoutMs = 2000)
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $ar = $tcp.BeginConnect('127.0.0.1', $Port, $null, $null)
+        $waited = $ar.AsyncWaitHandle.WaitOne($TimeoutMs, $false)
+        if ($waited -and $tcp.Connected) {
+            $tcp.Close()
+            return $true
+        }
+        $tcp.Close()
+        return $false
+    } catch {
+        return $false
+    }
+}
+
+function Test-ServerHealthy {
+    param([int]$Port, [int]$TimeoutSec = 3)
+    if (-not (Test-PortListening -Port $Port)) {
+        return 'offline'
+    }
+    # Port is open — try HTTP to distinguish healthy server from zombie
+    try {
+        $req = [System.Net.HttpWebRequest]::Create("http://127.0.0.1:$Port/session")
+        $req.Timeout = $TimeoutSec * 1000
+        $req.Method = 'GET'
+        try {
+            $resp = $req.GetResponse()
+            $resp.Close()
+            return 'healthy'
+        } catch [System.Net.WebException] {
+            $we = $_.Exception
+            if ($we.Response) {
+                # Any HTTP response (401, 403, 500…) means the server is alive
+                $we.Response.Close()
+                return 'healthy'
+            }
+            # No response at all — zombie holding the port
+            return 'zombie'
+        }
+    } catch {
+        return 'zombie'
+    }
+}
+
+function Kill-PortProcess {
+    param([int]$Port)
+    $lines = netstat -ano | findstr ":$Port"
+    foreach ($line in $lines) {
+        if ($line -match 'LISTENING') {
+            $parts = $line.Trim() -split '\s+'
+            $procId = $parts[-1]
+            if ($procId -and $procId -ne '0') {
+                Write-Output "  -> Killing zombie PID $procId on port $Port"
+                $result = & taskkill /F /PID $procId 2>&1
+                if ($LASTEXITCODE -ne 0) {
+                    Write-Output "  !! taskkill failed: $result"
+                    Write-Output "  !! Try running this script as Administrator."
+                    return $false
+                }
+                Start-Sleep -Seconds 1
+                return $true
+            }
+        }
+    }
+    Write-Output "  -> No LISTENING process found on port $Port"
+    return $false
+}
+
+function Wait-PortReady {
+    param([int]$Port, [int]$MaxWaitSec = 15)
+    $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    for ($i = 0; $i -lt $MaxWaitSec; $i++) {
+        if (Test-PortListening -Port $Port -TimeoutMs 1000) {
+            $elapsed = [math]::Round($sw.Elapsed.TotalSeconds, 1)
+            Write-Output "  -> OCServer ready on :$Port after ${elapsed}s"
+            return $true
+        }
+        Start-Sleep -Seconds 1
+    }
+    Write-Output "  !! OCServer not ready on :$Port after ${MaxWaitSec}s -- continuing anyway"
+    return $false
+}
+
+# ---------------------------------------------------------------------------
 # Stop mode
 # ---------------------------------------------------------------------------
 if ($Stop) {
@@ -151,10 +239,19 @@ if ($Bot -eq 'All') {
 
     Write-Output '=== Starting all bots ==='
 
-    # 1. OpenCode server first
+    # 1. OpenCode server first (with health probing)
     $s = $BotsConfig['OCServer']
-    Start-Bot $s.Name $s.CmdLine $s.WorkDir
-    Start-Sleep -Seconds 10  # wait for server to be ready
+    $health = Test-ServerHealthy -Port 4099
+    if ($health -eq 'healthy') {
+        Write-Output "  -> OCServer already healthy on :4099 -- skipping launch"
+    } else {
+        if ($health -eq 'zombie') {
+            Write-Output "  -> Zombie process on :4099 -- killing..."
+            Kill-PortProcess -Port 4099
+        }
+        Start-Bot $s.Name $s.CmdLine $s.WorkDir
+        Wait-PortReady -Port 4099 -MaxWaitSec 15
+    }
 
     # 2. Gateway
     $g = $BotsConfig['Gateway']
@@ -183,11 +280,22 @@ if ($Bot -eq 'All') {
 } else {
     $b = $BotsConfig[$Bot]
     Write-Output "=== Restarting $($b.Name) ==="
-    Stop-Bot $b.Name $b.Pattern
-    Start-Sleep -Seconds 1
-    Start-Bot $b.Name $b.CmdLine $b.WorkDir
-    if ($Bot -eq 'OCServer') { Start-Sleep -Seconds 10 }
-    else { Start-Sleep -Seconds 2 }
+    if ($Bot -eq 'OCServer') {
+        # Use port-level stop for OCServer
+        $health = Test-ServerHealthy -Port 4099
+        if ($health -ne 'offline') {
+            Kill-PortProcess -Port 4099
+        }
+        Stop-Bot $b.Name $b.Pattern  # also try WMI cleanup
+        Start-Sleep -Seconds 1
+        Start-Bot $b.Name $b.CmdLine $b.WorkDir
+        Wait-PortReady -Port 4099 -MaxWaitSec 15
+    } else {
+        Stop-Bot $b.Name $b.Pattern
+        Start-Sleep -Seconds 1
+        Start-Bot $b.Name $b.CmdLine $b.WorkDir
+        Start-Sleep -Seconds 2
+    }
 }
 
 # ---------------------------------------------------------------------------
@@ -221,11 +329,20 @@ if ($Monitor) {
         if ($Bot -eq 'All') {
             foreach ($key in 'Gateway', 'Bridge', 'OCServer', 'OpenClaw', 'ActionLayer', 'OCActionLayer') {
                 $b = $BotsConfig[$key]
-                if (-not (Test-BotRunning $b.Pattern)) {
+                if ($key -eq 'OCServer') {
+                    # Use port-level liveness for OCServer
+                    $health = Test-ServerHealthy -Port 4099
+                    if ($health -ne 'healthy') {
+                        $ts = Get-Date -Format 'HH:mm:ss'
+                        Write-Output "[$ts] $($b.Name) unhealthy ($health) - restarting..."
+                        if ($health -eq 'zombie') { Kill-PortProcess -Port 4099 }
+                        Start-Bot $b.Name $b.CmdLine $b.WorkDir
+                        Wait-PortReady -Port 4099 -MaxWaitSec 15
+                    }
+                } elseif (-not (Test-BotRunning $b.Pattern)) {
                     $ts = Get-Date -Format 'HH:mm:ss'
                     Write-Output "[$ts] $($b.Name) crashed - restarting..."
                     Start-Bot $b.Name $b.CmdLine $b.WorkDir
-                    if ($key -eq 'OCServer') { Start-Sleep -Seconds 8 }
                 }
             }
         } else {
