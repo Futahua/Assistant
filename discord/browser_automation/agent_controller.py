@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -1534,6 +1535,38 @@ async def web_do(
     current_url = page.url
     outcome = "failed"
 
+    # --- Loop detection & backtracking state (Task 5) -----------------------
+    # We recover from navigation loops / off-topic drift by backtracking BEFORE
+    # the existing seen_states 3-repeat guard (~below) can hard-fail the run.
+    # NOTE on the design: the original blueprint triggered on "current URL ==
+    # previous URL", but that fires on every legitimate same-page interaction
+    # (typing into a search box, opening a modal, scrolling, extract — all keep
+    # the URL constant). Instead we trigger on a *no-progress signature* (url +
+    # title + a hash of the accessibility tree all unchanged from the prior
+    # step), which is a real stuck state, OR on a blacklisted URL pattern when
+    # the objective is about viewing content. State is intentionally NOT
+    # persisted in the checkpoint — a resumed run cold-starts the detector so it
+    # never instantly mis-flags the page it resumes on.
+    backtrack_count = 0          # consecutive backtracks for the current loop
+    backtrack_limit = 2
+    total_backtracks = 0         # run-level cap so a pathological page can't
+    total_backtrack_cap = 6      #   ping-pong forever invisibly
+    prev_sig = None              # no-progress signature of the PREVIOUS step
+    loop_warning = ""            # carried into the LLM system prompt this step
+    force_llm_replan = False     # gates the deterministic block this step
+
+    # Objective keywords that make /hashtag/ & /channel/ drift suspicious.
+    # Word-boundary matched to avoid substring false positives (e.g. "content"
+    # in "table of contents", "play" in "display").
+    _CONTENT_VIEW_RE = re.compile(
+        r"\b(video|watch|clip|reel|episode|movie|youtube|tiktok|stream)\b",
+        re.IGNORECASE)
+    _BLACKLIST_FRAGMENTS = ("/hashtag/", "/channel/")
+    _is_content_objective = bool(_CONTENT_VIEW_RE.search(objective or ""))
+
+    def _norm_url(u: str) -> str:
+        return (u or "").split("#")[0].rstrip("/")
+
     # Save agent context cookies after the run so they persist across starts
     for step in range(step_start, max_steps + 1):
         elapsed = time.time() - start_time
@@ -1600,6 +1633,75 @@ async def web_do(
             except Exception:
                 pass
 
+        # --- Loop detection & backtracking (Task 5) ------------------------
+        # Reset per-step transient flags BEFORE evaluating, so a prior step's
+        # replan flag can't leak forward.
+        force_llm_replan = False
+        loop_warning = ""
+
+        # No-progress signature: same url + title + same accessibility tree as
+        # the previous step => the agent did something that changed nothing.
+        # (ax can be large; hash it so the signature stays small.)
+        try:
+            ax_hash = hashlib.sha1((ax or "").encode("utf-8", "ignore")).hexdigest()[:12]
+        except Exception:
+            ax_hash = str(len(ax or ""))
+        progress_sig = f"{_norm_url(current_url)}|{title}|{ax_hash}"
+        no_progress = prev_sig is not None and progress_sig == prev_sig
+
+        url_blacklisted = any(frag in current_url.lower() for frag in _BLACKLIST_FRAGMENTS)
+        trigger_backtrack = no_progress or (_is_content_objective and url_blacklisted)
+
+        if trigger_backtrack and total_backtracks < total_backtrack_cap:
+            if backtrack_count < backtrack_limit:
+                reason = "no-progress repeat" if no_progress else f"blacklisted path ({current_url})"
+                url_before = page.url
+                navigated = False
+                try:
+                    resp = await page.go_back()
+                    await asyncio.sleep(2.0)
+                    after = page.url
+                    # go_back returns None (no exception) when there's no
+                    # history — rely on the URL actually changing, not on resp.
+                    navigated = (
+                        bool(after) and after != "about:blank"
+                        and _norm_url(after) != _norm_url(url_before)
+                    )
+                except Exception as e:
+                    logger.warning("[Executor] go_back failed: %s", e)
+                    navigated = False
+
+                if navigated:
+                    backtrack_count += 1
+                    total_backtracks += 1
+                    logger.warning("[Executor] Loop or invalid page state detected. Backtracking...")
+                    await progress(f"↩️ Backtracking ({backtrack_count}/{backtrack_limit}) — {reason}")
+                    history.append(f"[backtrack {backtrack_count}/{backtrack_limit}] {reason}: {url_before} → {page.url}")
+                    trace_entries.append(f"Step {step}: BACKTRACK ({reason})")
+                    plan_step_idx = max(0, plan_step_idx - 1)
+                    # Record a sentinel so the 3-repeat safety net below still
+                    # sees activity even though we 'continue' past it, and clear
+                    # prev_sig so the page we returned to isn't instantly
+                    # re-flagged as a no-progress repeat.
+                    seen_states.append(f"{page.url}|<backtrack>")
+                    prev_sig = None
+                    continue
+                # go_back unusable (no history / about:blank / no move) — don't
+                # spin; fall through to forcing an LLM replan instead.
+                logger.info("[Executor] go_back unusable; forcing LLM replan.")
+
+            # Within-objective backtrack budget exhausted (or go_back unusable):
+            # hand control to the frontier LLM with an explicit recovery hint.
+            loop_warning = (
+                "\n⚠️ WARNING: The agent got stuck in a navigation loop/invalid "
+                "state and backtracked multiple times. Please revise your plan or choose "
+                "different selectors. Do NOT call done merely because the page repeated — "
+                "that repeat IS the problem to escape; pick a concretely different "
+                "navigation or action.\n"
+            )
+            force_llm_replan = True
+            backtrack_count = 0
+
         state_sig = f"{current_url}|{title}"
         if len(seen_states) >= 2 and seen_states[-1] == state_sig and seen_states[-2] == state_sig:
             failure_msg = f"Stuck in loop \u2014 same page for 3 consecutive steps: {title}"
@@ -1609,6 +1711,8 @@ async def web_do(
             save_experience(experience_path, domain, outcome, "stuck_loop")
             return build_failure_report(what_succeeded, failure_msg, current_url)
         seen_states.append(state_sig)
+        # Record this step's no-progress signature for the NEXT step's detector.
+        prev_sig = progress_sig
 
         save_checkpoint(checkpoint_path, {
             "objective": objective, "step": step, "history": history,
@@ -1618,8 +1722,10 @@ async def web_do(
         })
 
         # --- Deterministic local step execution (bypass LLM) --------
+        # force_llm_replan (Task 5) suppresses the fast path so a stuck plan
+        # step hands control to the frontier LLM instead of re-running blindly.
         det_executed = False
-        if plan_steps and plan_step_idx < len(plan_steps):
+        if plan_steps and plan_step_idx < len(plan_steps) and not force_llm_replan:
             det_label = plan_steps[plan_step_idx]
             parsed = parse_plan_step(det_label)
             if parsed:
@@ -1647,10 +1753,15 @@ async def web_do(
 
         if not det_executed:
             # --- Standard LLM decision path ---
+            # Task 5: prepend any loop-recovery warning to the notebook context
+            # so the frontier LLM sees it in the system prompt this step.
+            effective_extra_context = (
+                loop_warning + notebook_context if loop_warning else notebook_context
+            )
             messages = build_decision_prompt(
                 objective, current_url, title, ax, history,
                 step, max_steps, plan_steps, plan_step_idx, current_site_notes,
-                extra_context=notebook_context,
+                extra_context=effective_extra_context,
             )
             action = await call_llm(messages, browser_mgr, cancel_token, model_name=model_name)
 

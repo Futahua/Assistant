@@ -411,9 +411,31 @@ async def _process_prompt_with_fallback(sink, prompt: str, user_label: str, log_
     if use_web_llm:
         await _process_web_llm(sink, target_provider, prompt, file_paths=file_paths)
     else:
+        # Task 4: probe the live service registry BEFORE opening an OpenCode
+        # session. A fast TCP check (≈1s, TTL-cached) means we never start the
+        # 300s OpenCode polling window against a server that is already down —
+        # we fall straight through to browser automation instead. Lazy import
+        # keeps webui_server's heavy module body off the Bridge startup path
+        # (mirrors the lazy import of start_webui_server in start_mgr).
+        opencode_online = True
         try:
-            # Check if OpenCode is reachable by attempting to use it.
-            # We wrap _process_prompt and catch exceptions to trigger fallback.
+            from browser_automation.webui.webui_server import service_registry
+            opencode_online = await service_registry.is_opencode_online()
+        except Exception as e:
+            # If the registry itself is unavailable, don't block the user —
+            # fall back to the legacy try/except path below.
+            log(f"[{log_prefix}] Service registry check failed: {e}; using legacy probe.")
+            opencode_online = True
+
+        if not opencode_online:
+            log(f"[{log_prefix}] OpenCode server offline (registry); skipping local query, using browser.")
+            await sink("⚠️ Local OpenCode server is offline. Routing to browser automation...")
+            await _process_web_llm(sink, "auto", prompt, file_paths=file_paths)
+            return
+
+        try:
+            # OpenCode looked reachable — run the local query. Keep the existing
+            # exception fallback as a second safety net (e.g. it dies mid-run).
             await _process_prompt(sink, prompt, user_label, log_prefix, file_paths=file_paths)
         except Exception as e:
             log(f"[{log_prefix}] OpenCode failed: {e}. Falling back to browser...")

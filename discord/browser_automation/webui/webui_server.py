@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import secrets
+import socket
 import threading
 import urllib.parse
 from http import cookies as http_cookies
@@ -1227,6 +1228,151 @@ async def handle_user_action(data: dict) -> None:
     })
 
 
+# ---------------------------------------------------------------------------
+# Dynamic Capability & Service Registry (Task 4).
+#
+# Replaces the old "try OpenCode, catch the exception, then fall back" routing
+# with a live capability check, so the Bridge never opens a 300s OpenCode window
+# against a server that is already down. The registry exposes:
+#   - a SYNC, TTL-cached TCP probe of the OpenCode server (safe to call from the
+#     HTTP worker thread, which has NO event loop);
+#   - an ASYNC wrapper (is_opencode_online) for the Bridge's event-loop caller,
+#     which offloads the blocking connect() via asyncio.to_thread;
+#   - cheap, structural status for the web LLM providers (live page present?) +
+#     a last-known auth cache (the heavy adapter.is_authenticated only ever runs
+#     in the existing query/login flow and feeds this cache);
+#   - the live screencast socket state.
+# A single GET /api/services/status surfaces all of it to the Web UI.
+# ---------------------------------------------------------------------------
+_PROVIDER_LABELS = {
+    "gemini": "Gemini",
+    "chatgpt": "ChatGPT",
+    "claude": "Claude",
+    "deepseek": "DeepSeek",
+}
+
+
+class ServiceRegistry:
+    """Live online/latency/auth status for OpenCode + web LLM providers."""
+
+    def __init__(self, opencode_url: str | None = None,
+                 tcp_timeout: float = 1.0, cache_ttl: float = 2.5):
+        # Honour OPENSERVER_URL so we probe whatever host/port the Bridge uses
+        # (default matches the existing HEAD probe in get_bot_network_status).
+        url = opencode_url or os.environ.get("OPENSERVER_URL", "http://127.0.0.1:4099")
+        parsed = urllib.parse.urlparse(url)
+        # Pass the hostname (e.g. "localhost") to create_connection, which
+        # iterates getaddrinfo across IPv4/IPv6 — avoids the Windows "localhost
+        # resolves to ::1 but we forced 127.0.0.1" false-offline trap.
+        self.opencode_host = parsed.hostname or "127.0.0.1"
+        self.opencode_port = parsed.port or 4099
+        self.tcp_timeout = tcp_timeout
+        self.cache_ttl = cache_ttl
+
+        self._lock = threading.Lock()          # guards the cache fields only
+        self._oc_cached: bool | None = None
+        self._oc_latency_ms: float | None = None
+        self._oc_cache_expiry: float = 0.0     # time.monotonic() deadline
+        self._provider_auth: dict[str, bool] = {}
+
+    # ---- OpenCode TCP probe (sync core) ------------------------------------
+    def _probe_opencode_sync(self) -> tuple[bool, float | None]:
+        """Raw blocking TCP connect. (online, latency_ms). Never raises."""
+        start = _time.monotonic()
+        try:
+            with socket.create_connection(
+                    (self.opencode_host, self.opencode_port),
+                    timeout=self.tcp_timeout):
+                return True, round((_time.monotonic() - start) * 1000.0, 1)
+        except OSError as e:
+            # ConnectionRefused (server down) / timeout (unreachable) / DNS.
+            logger.debug("OpenCode TCP probe failed (%s:%s): %s",
+                         self.opencode_host, self.opencode_port, e)
+            return False, None
+
+    def opencode_status_cached(self) -> tuple[bool, float | None]:
+        """SYNC, TTL-cached. Safe from the HTTP thread AND inside to_thread.
+        The blocking probe runs OUTSIDE the lock so concurrent callers never
+        serialize on a 1s connect()."""
+        now = _time.monotonic()
+        with self._lock:
+            if self._oc_cached is not None and now < self._oc_cache_expiry:
+                return self._oc_cached, self._oc_latency_ms
+        online, latency = self._probe_opencode_sync()
+        with self._lock:
+            self._oc_cached, self._oc_latency_ms = online, latency
+            self._oc_cache_expiry = _time.monotonic() + self.cache_ttl
+        return online, latency
+
+    async def is_opencode_online(self) -> bool:
+        """ASYNC entry point for the Bridge. Offloads the blocking connect so
+        the event loop never stalls."""
+        online, _ = await asyncio.to_thread(self.opencode_status_cached)
+        return online
+
+    # ---- Web LLM providers (cheap, no live auth probe) ---------------------
+    def set_provider_auth(self, provider: str, authed: bool) -> None:
+        """Update the last-known auth cache (called by the query/login flow that
+        already ran the heavy adapter.is_authenticated)."""
+        with self._lock:
+            self._provider_auth[(provider or "").lower()] = bool(authed)
+
+    def provider_status(self, provider: str, browser_mgr) -> dict:
+        """SYNC, cheap. online = a live, non-closed page exists; authenticated =
+        last cached value or None. browser_mgr may be None."""
+        provider = (provider or "").lower()
+        page = None
+        if browser_mgr is not None:
+            try:
+                page = (getattr(browser_mgr, "pages", {}) or {}).get(provider)
+            except Exception:
+                page = None
+        online = False
+        if page is not None:
+            try:
+                online = not page.is_closed()
+            except Exception:
+                online = page is not None
+        with self._lock:
+            authed = self._provider_auth.get(provider)
+        return {
+            "name": _PROVIDER_LABELS.get(provider, provider.title()),
+            "online": online,
+            "authenticated": authed,
+            "latency_ms": None,
+        }
+
+    @staticmethod
+    def screencast_status(screencast_mgr) -> dict:
+        return {
+            "name": "Screencast socket",
+            "online": bool(getattr(screencast_mgr, "active", False)),
+            "authenticated": None,
+            "latency_ms": None,
+        }
+
+    # ---- Aggregate for the endpoint (SYNC, fast, no event loop) ------------
+    def status_snapshot(self, browser_mgr, screencast_mgr) -> dict:
+        online, latency = self.opencode_status_cached()
+        snap = {
+            "opencode_server": {
+                "name": "OpenCode Server",
+                "online": online,
+                "latency_ms": latency,
+                "authenticated": None,
+            },
+        }
+        for prov in ("gemini", "chatgpt", "claude"):
+            snap[prov] = self.provider_status(prov, browser_mgr)
+        snap["screencast"] = self.screencast_status(screencast_mgr)
+        snap["checked_at"] = _time.time()
+        return snap
+
+
+# Global instance — imported lazily by the Bridge for routing decisions.
+service_registry = ServiceRegistry()
+
+
 # Context caching
 _HERMES_CTX = {"text": None, "mem_mtime": 0, "user_mtime": 0, "ts": 0}
 MAX_CONTEXT_CHARS = 24000  # defensive cap
@@ -1708,6 +1854,15 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
                 self._apply_cors()
                 self.end_headers()
                 self.wfile.write(data)
+            except Exception as e:
+                self.send_error(500, f"Server Error: {e}")
+            return
+
+        # 9. API: GET live service capability registry (Task 4)
+        elif path == "/api/services/status":
+            try:
+                self._send_json(200, service_registry.status_snapshot(
+                    shared_browser_mgr, screencast_manager))
             except Exception as e:
                 self.send_error(500, f"Server Error: {e}")
             return
