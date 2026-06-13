@@ -752,36 +752,40 @@ async def bot_console_tail_loop(poll_interval: float = 1.5) -> None:
         await asyncio.sleep(poll_interval)
 
 
+def _select_active_page(provider: str | None = None):
+    """Pick the live automation page to mirror. Returns (page, chosen_label) or
+    (None, None). Selection order: explicit provider → the /web-do agent page →
+    any open provider page."""
+    mgr = shared_browser_mgr
+    if mgr is None:
+        return None, None
+    try:
+        pages = getattr(mgr, "pages", {}) or {}
+        if provider and provider in pages and not pages[provider].is_closed():
+            return pages[provider], provider
+        agent_page = getattr(mgr, "_agent_page", None)
+        if agent_page is not None and not agent_page.is_closed():
+            return agent_page, "agent"
+        for prov, pg in pages.items():
+            try:
+                if not pg.is_closed():
+                    return pg, prov
+            except Exception:
+                continue
+    except Exception:
+        return None, None
+    return None, None
+
+
 async def capture_browser_frame(provider: str | None = None) -> dict:
     """Screenshot the active automation page and return a base64 data URL.
 
     Best-effort: returns {"ok": False, "error": ...} if no live page exists.
     """
-    mgr = shared_browser_mgr
-    if mgr is None:
+    if shared_browser_mgr is None:
         return {"ok": False, "error": "Browser manager not running."}
 
-    # Choose a page: explicit provider → that provider's page; else the agent
-    # page (used by /web-do); else any open provider page.
-    page = None
-    chosen = provider
-    try:
-        pages = getattr(mgr, "pages", {}) or {}
-        if provider and provider in pages and not pages[provider].is_closed():
-            page = pages[provider]
-        elif getattr(mgr, "_agent_page", None) is not None and not mgr._agent_page.is_closed():
-            page, chosen = mgr._agent_page, "agent"
-        else:
-            for prov, pg in pages.items():
-                try:
-                    if not pg.is_closed():
-                        page, chosen = pg, prov
-                        break
-                except Exception:
-                    continue
-    except Exception as e:
-        return {"ok": False, "error": f"Could not select a page: {e}"}
-
+    page, chosen = _select_active_page(provider)
     if page is None:
         return {"ok": False, "error": "No active browser page to capture."}
 
@@ -830,6 +834,169 @@ async def broadcast_browser_frame(provider: str | None = None) -> dict:
             "message": result.get("error", "Capture failed."),
         })
     return result
+
+
+# ---------------------------------------------------------------------------
+# Live CDP video screencast (Issue F).
+#
+# Playwright launches the persistent contexts on this same event loop, so we
+# can open a CDP session on the active page, call Page.startScreencast, and
+# forward each Page.screencastFrame (base64 JPEG) over the WebSocket. CDP
+# requires acking every frame or the stream stalls.
+# ---------------------------------------------------------------------------
+
+class ScreencastManager:
+    """Owns at most one active CDP screencast and forwards frames over WS."""
+
+    def __init__(self) -> None:
+        self._session = None          # CDPSession
+        self._page = None             # Page being mirrored
+        self._provider = None         # label of the mirrored page
+        self._lock = asyncio.Lock()
+        self._loop = None             # event loop the page/session live on
+        self._frames_sent = 0
+
+    @property
+    def active(self) -> bool:
+        return self._session is not None
+
+    def status(self) -> dict:
+        return {
+            "active": self.active,
+            "provider": self._provider,
+            "frames": self._frames_sent,
+        }
+
+    def _on_frame(self, params: dict) -> None:
+        """Sync CDP event callback — schedule ack + broadcast on the loop.
+
+        Playwright dispatches CDP events on this same event loop, so capturing
+        the session/provider here (rather than re-reading self.* inside the
+        coroutine, which a concurrent stop() could have nulled) keeps the ack
+        targeting the session the frame actually came from.
+        """
+        data = params.get("data")
+        session = self._session
+        loop = self._loop
+        if not data or session is None or loop is None:
+            return
+        # CDP requires acking the frame's sessionId (a small int) or it stalls.
+        session_id = params.get("sessionId")
+        if not isinstance(session_id, int):
+            session_id = None
+        loop.create_task(self._ack_and_broadcast(
+            session, self._provider, data, session_id, params.get("metadata", {})
+        ))
+
+    async def _ack_and_broadcast(self, session, provider, data: str,
+                                 session_id, metadata: dict) -> None:
+        # Ack first (best-effort) — a missing/late ack halts the screencast.
+        # Use the captured session, not self._session, so a stop() racing in
+        # between can't make us ack/forward through a torn-down session.
+        if session_id is not None:
+            try:
+                await session.send("Page.screencastFrameAck", {"sessionId": session_id})
+            except Exception:
+                # Session is tearing down — drop this frame.
+                return
+        # If the manager moved on to a different session, don't forward stale frames.
+        if session is not self._session:
+            return
+        self._frames_sent += 1
+        await broadcast({
+            "type": "screencast_frame",
+            "data": f"data:image/jpeg;base64,{data}",
+            "provider": provider,
+            "ts": _time.time(),
+            "meta": {
+                "deviceWidth": metadata.get("deviceWidth"),
+                "deviceHeight": metadata.get("deviceHeight"),
+            } if metadata else {},
+        })
+
+    async def start(self, provider: str | None = None,
+                    max_width: int = 1280, max_height: int = 900,
+                    quality: int = 60, every_nth: int = 1) -> dict:
+        """Begin (or restart) the screencast on the active page."""
+        async with self._lock:
+            # Tear down any existing session first (e.g. switching pages).
+            await self._stop_locked()
+
+            if shared_browser_mgr is None:
+                return {"ok": False, "error": "Browser manager not running."}
+            page, chosen = _select_active_page(provider)
+            if page is None:
+                return {"ok": False, "error": "No active browser page to mirror."}
+
+            try:
+                context = page.context
+                session = await context.new_cdp_session(page)
+            except Exception as e:
+                return {"ok": False, "error": f"Could not open CDP session: {e}"}
+
+            self._session = session
+            self._page = page
+            self._provider = chosen
+            self._loop = asyncio.get_running_loop()
+            self._frames_sent = 0
+
+            session.on("Page.screencastFrame", self._on_frame)
+            # Stop cleanly if the mirrored page goes away. Guard the create_task
+            # so a close firing during loop shutdown can't raise "loop is closed".
+            def _on_page_close(*_):
+                try:
+                    loop = self._loop
+                    if loop is not None and not loop.is_closed():
+                        loop.create_task(self.stop())
+                except Exception:
+                    pass
+            try:
+                page.once("close", _on_page_close)
+            except Exception:
+                pass
+
+            try:
+                await session.send("Page.startScreencast", {
+                    "format": "jpeg",
+                    "quality": quality,
+                    "maxWidth": max_width,
+                    "maxHeight": max_height,
+                    "everyNthFrame": every_nth,
+                })
+            except Exception as e:
+                await self._stop_locked()
+                return {"ok": False, "error": f"startScreencast failed: {e}"}
+
+            await broadcast({"type": "screencast_started", "provider": chosen})
+            return {"ok": True, "provider": chosen}
+
+    async def stop(self) -> dict:
+        async with self._lock:
+            was_active = self._session is not None
+            await self._stop_locked()
+        if was_active:
+            await broadcast({"type": "screencast_stopped"})
+        return {"ok": True}
+
+    async def _stop_locked(self) -> None:
+        """Tear down the session. Caller must hold self._lock."""
+        session = self._session
+        self._session = None
+        page = self._page
+        self._page = None
+        self._provider = None
+        if session is not None:
+            try:
+                await session.send("Page.stopScreencast")
+            except Exception:
+                pass
+            try:
+                await session.detach()
+            except Exception as e:
+                logger.debug("CDP screencast session detach failed: %s", e)
+
+
+screencast_manager = ScreencastManager()
 
 
 # Context caching
@@ -1703,6 +1870,7 @@ async def ws_handler(websocket):
             "type": "sync",
             "state": last_state,
             "consoles": console_snapshot(),
+            "screencast": screencast_manager.status(),
         }))
 
         async for message in websocket:
@@ -1735,6 +1903,18 @@ async def ws_handler(websocket):
             elif msg_type == "capture_browser":
                 # Snapshot the active automation page and broadcast the frame.
                 await broadcast_browser_frame(data.get("provider"))
+
+            elif msg_type == "start_screencast":
+                # Begin the live CDP video screencast of the active page (Issue F).
+                result = await screencast_manager.start(data.get("provider"))
+                if not result.get("ok"):
+                    await broadcast({
+                        "type": "screencast_error",
+                        "message": result.get("error", "Could not start screencast."),
+                    })
+
+            elif msg_type == "stop_screencast":
+                await screencast_manager.stop()
 
             elif msg_type == "restart_bot":
                 # Reuse the existing restart pathway (validates the bot key).
@@ -2576,3 +2756,5 @@ async def start_webui_server(browser_mgr_instance=None):
         console_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await console_task
+        with contextlib.suppress(Exception):
+            await screencast_manager.stop()
