@@ -64,6 +64,7 @@ async def route_and_run(
     *,
     max_steps: int = 12,
     on_step: Callable[[str], Any] | None = None,
+    on_trace: Callable[[Any], Any] | None = None,
     approve: Callable | None = None,
 ) -> tuple[Surface, LoopResult]:
     """Pick the right surface for the request and run the unified loop on it.
@@ -86,6 +87,6 @@ async def route_and_run(
 
     result = await run_agent(
         request, surfaces[chosen], reason,
-        max_steps=max_steps, on_step=on_step, approve=approve,
+        max_steps=max_steps, on_step=on_step, on_trace=on_trace, approve=approve,
     )
     return chosen, result

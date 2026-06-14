@@ -45,6 +45,19 @@ class StepTrace:
     outcome_status: str         # what the action actually returned
     outcome_summary: str        # the real result line
 
+    def to_message(self) -> dict:
+        """A plain dict ready to broadcast to the Web UI (type 'agent_step')."""
+        return {
+            "type": "agent_step",
+            "step": self.step,
+            "surface": self.surface,
+            "saw": self.saw,
+            "tool": self.decided_tool,
+            "params": self.decided_params,
+            "status": self.outcome_status,
+            "summary": self.outcome_summary,
+        }
+
 
 @dataclass
 class LoopResult:
@@ -111,8 +124,16 @@ async def run_agent(
     max_steps: int = 12,
     approve: Approver | None = None,
     on_step: Callable[[str], Any] | None = None,
+    on_trace: Callable[["StepTrace"], Any] | None = None,
 ) -> LoopResult:
-    """Drive one surface to complete an objective. Surface-agnostic."""
+    """Drive one surface to complete an objective. Surface-agnostic.
+
+    on_step(str)          — simple progress line (legacy).
+    on_trace(StepTrace)   — the RICH per-step record (saw/decided/outcome),
+                            fired live as each step completes. The caller wires
+                            this to the Web UI to stream the agent's narration.
+                            The spine stays UI-agnostic; the caller owns delivery.
+    """
     approve = approve or _auto_approve
     tools = {t.name: t for t in surface.tools()}
     history: list[str] = []
@@ -141,33 +162,42 @@ async def run_agent(
         params = action.get("params", {}) or {}
         saw = (obs.summary_text or "")[:160].replace("\n", " ")
 
-        def _record(out_status: str, out_summary: str):
-            trace.append(StepTrace(
+        async def _record(out_status: str, out_summary: str):
+            st = StepTrace(
                 step=step, surface=obs.surface, saw=saw,
                 decided_tool=name, decided_params=params,
                 outcome_status=out_status, outcome_summary=out_summary[:160],
-            ))
+            )
+            trace.append(st)
+            # Stream the rich record live to whoever's watching (e.g. the Web UI).
+            if on_trace:
+                try:
+                    res = on_trace(st)
+                    if hasattr(res, "__await__"):
+                        await res
+                except Exception:
+                    pass
 
         if name == "done":
             answer = params.get("result", "") or "(done, no result text)"
-            _record("done", answer)
+            await _record("done", answer)
             await _emit(f"done: {answer[:80]}")
             return LoopResult("done", answer, step, history, trace)
 
         tool = tools.get(name)
         if tool is None:
-            _record("invalid", f"unknown tool '{name}'")
+            await _record("invalid", f"unknown tool '{name}'")
             await _emit(f"invalid action '{name}' — retrying")
             continue
 
         # Cross-cutting safety: destructive actions gated once, here, for ALL surfaces.
         if tool.destructive and not await approve(tool, params):
-            _record("blocked", "not approved")
+            await _record("blocked", "not approved")
             await _emit(f"blocked (not approved): {name}")
             return LoopResult("cancelled", f"Action '{name}' was not approved.", step, history, trace)
 
         result: ActionResult = await tool.handler(None, params)
-        _record(result.status, result.summary)
+        await _record(result.status, result.summary)
         await _emit(f"{name} -> {result.status}: {result.summary[:80]}")
         if result.status == "cancelled":
             return LoopResult("cancelled", result.summary, step, history, trace)
