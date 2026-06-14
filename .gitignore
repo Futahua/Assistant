@@ -119,3 +119,6 @@ discord/scratch/
 # Local data dumps
 discord/*.csv
 *.csv
+
+# Guardian heartbeat (runtime state)
+discord/discord-bridge/guardian_heartbeat.txt

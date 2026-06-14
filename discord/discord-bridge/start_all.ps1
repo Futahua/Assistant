@@ -358,7 +358,12 @@ if ($Monitor) {
     # NOT trigger a restart, or the monitor interrupts the very startup in
     # progress (the ~90s flicker). Two-strikes = real down, not mid-startup.
     $bridgeDownStrikes = 0
+    # Heartbeat: the monitor touches this file every cycle so the Web UI can SHOW
+    # the owner the guardian is alive (a fresh heartbeat = the keeper is watching).
+    $heartbeatFile = Join-Path $BRIDGE_DIR 'guardian_heartbeat.txt'
+    try { (Get-Date -Format o) | Set-Content -LiteralPath $heartbeatFile -Encoding ascii } catch {}
     while ($true) {
+        try { (Get-Date -Format o) | Set-Content -LiteralPath $heartbeatFile -Encoding ascii } catch {}
         Start-Sleep -Seconds 60
 
         # Wrap each iteration so a transient CIM/WMI/port-probe error logs and

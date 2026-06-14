@@ -1359,6 +1359,31 @@ class ServiceRegistry:
         }
 
     # ---- Aggregate for the endpoint (SYNC, fast, no event loop) ------------
+    @staticmethod
+    def guardian_status() -> dict:
+        """Is the auto-recovery guardian alive and watching? Reported so the owner
+        can SEE the safety net is up, instead of trusting that it is. The watchdog
+        runs start_all.ps1 -Monitor, which touches guardian_heartbeat.txt every 60s
+        cycle; a fresh heartbeat means the keeper is alive and watching. Stale (or
+        missing) = it may have lapsed."""
+        hb = (WORKSPACE_ROOT / "discord" / "discord-bridge" / "guardian_heartbeat.txt")
+        alive = False
+        age_s = None
+        try:
+            if hb.exists():
+                age_s = round(_time.time() - hb.stat().st_mtime)
+                # Monitor writes every 60s; healthy if seen within ~2.5 cycles.
+                alive = age_s < 150
+        except Exception:
+            pass
+        return {
+            "name": "Guardian (auto-recovery)",
+            "online": alive,
+            "latency_ms": None,
+            "authenticated": None,
+            "heartbeat_age_s": age_s,
+        }
+
     def status_snapshot(self, browser_mgr, screencast_mgr) -> dict:
         online, latency = self.opencode_status_cached()
         snap = {
@@ -1368,6 +1393,7 @@ class ServiceRegistry:
                 "latency_ms": latency,
                 "authenticated": None,
             },
+            "guardian": self.guardian_status(),
         }
         # Iterate the live adapter registry so newly-registered providers (e.g.
         # deepseek) appear automatically; fall back to the core three if the
