@@ -30,11 +30,29 @@ Approver = Callable[[Tool, dict], "Awaitable[bool]"]
 
 
 @dataclass
+class StepTrace:
+    """One step's observation -> decision -> outcome, as inspectable data.
+
+    This is what makes the agent self-evidencing: every step records what it
+    SAW, what it DECIDED, and what ACTUALLY happened — so a human (or a future
+    reviewer agent) can verify the run instead of taking a summary on faith.
+    """
+    step: int
+    surface: str
+    saw: str                    # short digest of the observation
+    decided_tool: str           # the action the model chose
+    decided_params: dict        # with what params
+    outcome_status: str         # what the action actually returned
+    outcome_summary: str        # the real result line
+
+
+@dataclass
 class LoopResult:
     status: str                 # "done" | "max_steps" | "error" | "cancelled"
     answer: str                 # final result text
     steps: int
     history: list[str] = field(default_factory=list)
+    trace: list[StepTrace] = field(default_factory=list)
 
 
 async def _auto_approve(tool: Tool, params: dict) -> bool:
@@ -98,6 +116,7 @@ async def run_agent(
     approve = approve or _auto_approve
     tools = {t.name: t for t in surface.tools()}
     history: list[str] = []
+    trace: list[StepTrace] = []
 
     async def _emit(msg: str):
         history.append(msg)
@@ -115,34 +134,46 @@ async def run_agent(
         try:
             raw = await reason(system, user)
         except Exception as e:
-            return LoopResult("error", f"reasoning failed: {e}", step, history)
+            return LoopResult("error", f"reasoning failed: {e}", step, history, trace)
 
         action = _parse_action(raw)
         name = action.get("tool", "")
         params = action.get("params", {}) or {}
+        saw = (obs.summary_text or "")[:160].replace("\n", " ")
+
+        def _record(out_status: str, out_summary: str):
+            trace.append(StepTrace(
+                step=step, surface=obs.surface, saw=saw,
+                decided_tool=name, decided_params=params,
+                outcome_status=out_status, outcome_summary=out_summary[:160],
+            ))
 
         if name == "done":
             answer = params.get("result", "") or "(done, no result text)"
+            _record("done", answer)
             await _emit(f"done: {answer[:80]}")
-            return LoopResult("done", answer, step, history)
+            return LoopResult("done", answer, step, history, trace)
 
         tool = tools.get(name)
         if tool is None:
+            _record("invalid", f"unknown tool '{name}'")
             await _emit(f"invalid action '{name}' — retrying")
             continue
 
         # Cross-cutting safety: destructive actions gated once, here, for ALL surfaces.
         if tool.destructive and not await approve(tool, params):
+            _record("blocked", "not approved")
             await _emit(f"blocked (not approved): {name}")
-            return LoopResult("cancelled", f"Action '{name}' was not approved.", step, history)
+            return LoopResult("cancelled", f"Action '{name}' was not approved.", step, history, trace)
 
         result: ActionResult = await tool.handler(None, params)
+        _record(result.status, result.summary)
         await _emit(f"{name} -> {result.status}: {result.summary[:80]}")
         if result.status == "cancelled":
-            return LoopResult("cancelled", result.summary, step, history)
+            return LoopResult("cancelled", result.summary, step, history, trace)
         # A terminal tool (e.g. a delegated whole-task) finishes the objective on
         # success — no need to re-observe and keep looping.
         if tool.terminal and result.status == "ok":
-            return LoopResult("done", result.summary, step, history)
+            return LoopResult("done", result.summary, step, history, trace)
 
-    return LoopResult("max_steps", "Reached step limit without finishing.", max_steps, history)
+    return LoopResult("max_steps", "Reached step limit without finishing.", max_steps, history, trace)

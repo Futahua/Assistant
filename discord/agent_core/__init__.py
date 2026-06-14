@@ -12,6 +12,8 @@ from .contract import (
     SurfaceProvider,
     Tool,
 )
+from .loop import LoopResult, StepTrace, run_agent
+from .router import route_and_run
 
 __all__ = [
     "ActionResult",
@@ -20,4 +22,8 @@ __all__ = [
     "Surface",
     "SurfaceProvider",
     "Tool",
+    "LoopResult",
+    "StepTrace",
+    "run_agent",
+    "route_and_run",
 ]
