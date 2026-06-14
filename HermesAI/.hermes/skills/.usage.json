@@ -168,6 +168,19 @@
     "use_count": 1,
     "view_count": 1
   },
+  "check-stack-health": {
+    "archived_at": null,
+    "created_at": "2026-06-14T16:16:38.102555+00:00",
+    "created_by": null,
+    "last_patched_at": null,
+    "last_used_at": "2026-06-14T16:16:38.114088+00:00",
+    "last_viewed_at": "2026-06-14T16:16:38.102555+00:00",
+    "patch_count": 0,
+    "pinned": false,
+    "state": "active",
+    "use_count": 1,
+    "view_count": 1
+  },
   "claude-code": {
     "archived_at": null,
     "created_at": "2026-06-09T16:30:18.255053+00:00",
@@ -485,13 +498,13 @@
     "created_at": "2026-06-09T16:30:18.479269+00:00",
     "created_by": null,
     "last_patched_at": null,
-    "last_used_at": null,
-    "last_viewed_at": null,
+    "last_used_at": "2026-06-14T12:42:35.268587+00:00",
+    "last_viewed_at": "2026-06-14T12:42:35.258692+00:00",
     "patch_count": 0,
     "pinned": false,
     "state": "active",
-    "use_count": 0,
-    "view_count": 0
+    "use_count": 1,
+    "view_count": 1
   },
   "hermes-s6-container-supervision": {
     "archived_at": null,
@@ -1116,6 +1129,19 @@
     "state": "active",
     "use_count": 1,
     "view_count": 1
+  },
+  "spine-test-skill": {
+    "archived_at": null,
+    "created_at": "2026-06-14T12:42:52.444233+00:00",
+    "created_by": null,
+    "last_patched_at": null,
+    "last_used_at": "2026-06-14T12:43:41.596465+00:00",
+    "last_viewed_at": "2026-06-14T12:43:41.585483+00:00",
+    "patch_count": 0,
+    "pinned": false,
+    "state": "active",
+    "use_count": 2,
+    "view_count": 2
   },
   "spotify": {
     "archived_at": null,
