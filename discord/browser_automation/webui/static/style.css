@@ -393,6 +393,25 @@ body {
   margin: 8px 0 0;
   padding: 0;
 }
+/* Owner consent gate — pending-skill review rows */
+.pending-skills-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.pending-skill-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 0; border-bottom: 1px dashed var(--border-color, var(--ink-black));
+}
+.pending-skill-info { display: flex; flex-direction: column; min-width: 0; }
+.pending-skill-name {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+  color: var(--ink-black); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pending-skill-desc {
+  font-family: var(--font-mono); font-size: 9.5px; opacity: 0.65;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pending-skill-actions { display: flex; gap: 4px; flex: 0 0 auto; }
+.pending-skill-actions .zine-action-pill { font-size: 9px; padding: 2px 6px; }
+.pending-approve { color: var(--olive-green); }
+.pending-reject { color: var(--dusty-rose); }
 .service-row {
   display: flex;
   align-items: center;

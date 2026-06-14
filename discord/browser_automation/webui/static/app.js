@@ -2594,8 +2594,56 @@
 
     function startServicesPolling() {
         fetchServicesStatus();
+        fetchPendingSkills();
         if (servicesPollInterval) clearInterval(servicesPollInterval);
-        servicesPollInterval = setInterval(fetchServicesStatus, 10000);
+        servicesPollInterval = setInterval(() => { fetchServicesStatus(); fetchPendingSkills(); }, 10000);
+    }
+
+    // ── Owner consent gate: skills the agent learned, awaiting one-tap approval ──
+    function fetchPendingSkills() {
+        fetch('/api/skills/pending')
+            .then(res => { if (res.status === 401) { window.location.href = '/login'; throw new Error('auth'); } return res.json(); })
+            .then(renderPendingSkills)
+            .catch(err => console.debug('pending skills fetch failed:', err));
+    }
+
+    function renderPendingSkills(data) {
+        const section = document.getElementById('pending-skills-section');
+        const list = document.getElementById('pending-skills-list');
+        if (!section || !list) return;
+        const items = (data && data.pending) || [];
+        if (items.length === 0) { section.style.display = 'none'; list.innerHTML = ''; return; }
+        section.style.display = 'block';
+        list.innerHTML = '';
+        items.forEach(s => {
+            const li = document.createElement('li');
+            li.className = 'pending-skill-row';
+            const info = document.createElement('div');
+            info.className = 'pending-skill-info';
+            info.innerHTML = `<span class="pending-skill-name">${escapeHtml(s.name)}</span>` +
+                (s.description ? `<span class="pending-skill-desc">${escapeHtml(s.description)}</span>` : '');
+            const actions = document.createElement('div');
+            actions.className = 'pending-skill-actions';
+            const ok = document.createElement('button');
+            ok.className = 'zine-action-pill pending-approve'; ok.textContent = '✓ KEEP';
+            ok.onclick = () => decidePendingSkill(s.path, 'approve');
+            const no = document.createElement('button');
+            no.className = 'zine-action-pill pending-reject'; no.textContent = '✕ DROP';
+            no.onclick = () => decidePendingSkill(s.path, 'reject');
+            actions.appendChild(ok); actions.appendChild(no);
+            li.appendChild(info); li.appendChild(actions);
+            list.appendChild(li);
+        });
+    }
+
+    function decidePendingSkill(path, decision) {
+        fetch('/api/skills/pending', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: path, decision: decision }),
+        }).then(res => res.json()).then(r => {
+            showExplorerToast(r.ok ? (decision === 'approve' ? '✓ SKILL KEPT' : '✕ SKILL DROPPED') : '⚠ FAILED', r.message || r.error || '', !r.ok);
+            fetchPendingSkills();  // refresh the list immediately
+        }).catch(() => showExplorerToast('⚠ FAILED', 'Could not reach server', true));
     }
 
     function loadBusLog() {

@@ -557,6 +557,89 @@ def scan_skills_catalog():
     _SKILLS_CACHE.update(ts=_time.time(), data=catalog)
     return catalog
 
+
+# ---------------------------------------------------------------------------
+# Owner consent gate — pending-skill review surface.
+# A skill the agent just LEARNED is held with a `.pending` marker file in its
+# dir (written by hermes-agent/tools/skill_manager_tool when
+# skills.require_owner_approval is on). The Web UI reads those markers directly
+# off disk (same SKILLS_DIR it already scans) so the owner can Approve (delete
+# the marker -> permanent) or Reject (remove the skill dir) with one tap — the
+# "approve a new capability once, then sleep" gate, made a glance-and-button.
+# ---------------------------------------------------------------------------
+def scan_pending_skills() -> list:
+    """Skills awaiting the owner's approval (dirs containing a .pending marker)."""
+    out = []
+    if not SKILLS_DIR.is_dir():
+        return out
+    for root, dirs, files in os.walk(SKILLS_DIR):
+        if ".pending" not in files:
+            continue
+        sdir = Path(root)
+        name = sdir.name
+        desc = ""
+        try:
+            md = sdir / "SKILL.md"
+            if md.exists():
+                raw = md.read_text(encoding="utf-8-sig")
+                if raw.startswith("---"):
+                    end = raw.find("---", 3)
+                    body = raw[3:end] if end != -1 else raw
+                    for line in body.splitlines():
+                        s = line.strip()
+                        if s.startswith("description:"):
+                            desc = s[12:].strip().strip('"\''); break
+        except Exception:
+            pass
+        out.append({
+            "name": name,
+            "path": str(sdir.relative_to(SKILLS_DIR)).replace("\\", "/"),
+            "description": desc,
+        })
+    out.sort(key=lambda e: e["name"])
+    return out
+
+
+def _resolve_pending_skill_dir(rel_path: str) -> Path | None:
+    """Safely resolve a pending skill's dir under SKILLS_DIR (no path escape)."""
+    if not rel_path:
+        return None
+    try:
+        target = (SKILLS_DIR / rel_path).resolve()
+        target.relative_to(SKILLS_DIR.resolve())  # raises if outside
+        if (target / ".pending").exists():
+            return target
+    except Exception:
+        return None
+    return None
+
+
+def approve_pending_skill_ui(rel_path: str) -> dict:
+    """Owner approves: delete the .pending marker -> skill becomes permanent."""
+    d = _resolve_pending_skill_dir(rel_path)
+    if d is None:
+        return {"ok": False, "error": "Not a pending skill (or already resolved)."}
+    try:
+        (d / ".pending").unlink()
+        _SKILLS_CACHE.update(ts=0.0, data=None)  # invalidate so it re-scans
+        return {"ok": True, "message": f"Approved '{d.name}' — now permanent."}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
+def reject_pending_skill_ui(rel_path: str) -> dict:
+    """Owner rejects: remove the skill dir entirely (never ingrained)."""
+    d = _resolve_pending_skill_dir(rel_path)
+    if d is None:
+        return {"ok": False, "error": "Not a pending skill (or already resolved)."}
+    try:
+        shutil.rmtree(d, ignore_errors=True)
+        _SKILLS_CACHE.update(ts=0.0, data=None)
+        return {"ok": True, "message": f"Rejected '{d.name}' — removed."}
+    except Exception as e:
+        return {"ok": False, "error": str(e)}
+
+
 def get_bot_network_status():
     status = {"turn": None, "bots": {}, "opencode": {"online": False}}
     try:
@@ -1856,6 +1939,14 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
                 self.send_error(500, f"Server Error: {e}")
             return
 
+        # API: GET skills the agent learned that await the owner's approval
+        elif path == "/api/skills/pending":
+            try:
+                self._send_json(200, {"pending": scan_pending_skills()})
+            except Exception as e:
+                self.send_error(500, f"Server Error: {e}")
+            return
+
         # 5. API: GET Bots Network Status
         elif path == "/api/bots":
             try:
@@ -1937,6 +2028,24 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/bots/restart":
             self._handle_bots_restart()
+            return
+
+        # Owner consent gate: approve/reject a pending (newly-learned) skill.
+        if path == "/api/skills/pending":
+            try:
+                clen = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(clen) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                self._send_json(400, {"ok": False, "error": "Invalid request body"})
+                return
+            rel = (body.get("path") or "").strip()
+            decision = (body.get("decision") or "").strip().lower()
+            if decision == "approve":
+                self._send_json(200, approve_pending_skill_ui(rel))
+            elif decision == "reject":
+                self._send_json(200, reject_pending_skill_ui(rel))
+            else:
+                self._send_json(400, {"ok": False, "error": "decision must be 'approve' or 'reject'"})
             return
 
         if path == "/api/botconfig":

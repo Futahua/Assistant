@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Lora:ital@0;1&family=Space+Grotesk:wght@500;700&family=DM+Sans:wght@500;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.5.3">
+    <link rel="stylesheet" href="style.css?v=1.5.4">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#f0ead8">
     <script src="https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js"></script>
@@ -90,6 +90,12 @@
                             <span class="service-meta"></span>
                         </li>
                     </ul>
+                </div>
+
+                <!-- Skills the agent LEARNED, awaiting the owner's one-time approval -->
+                <div class="pending-skills-section" id="pending-skills-section" style="padding-top: 12px; margin-top: 12px; border-top: 1.5px solid var(--ink-black); display:none;">
+                    <div class="section-tag">[LEARNED — APPROVE?]</div>
+                    <ul class="pending-skills-list" id="pending-skills-list"></ul>
                 </div>
 
                 <div style="padding-top: 12px; margin-top: auto; border-top: 1.5px solid var(--ink-black);">
@@ -415,6 +421,6 @@
             });
         }
     </script>
-    <script src="app.js?v=1.5.3"></script>
+    <script src="app.js?v=1.5.4"></script>
 </body>
 </html>
