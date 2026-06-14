@@ -56,7 +56,12 @@ if ($Unregister) {
 $user = "$env:USERDOMAIN\$env:USERNAME"
 
 function Register-StackTask {
-    param([string]$Name, [string]$ScriptPath, [string]$Args)
+    # NB: the param is $TaskArgs, NOT $Args. $Args is a PowerShell AUTOMATIC
+    # variable (a function's own argument array); using it as a param name
+    # silently clobbers the value, which is the bug that registered the watchdog
+    # with NO '-Monitor -Bot All' -- so it one-shot-started the bots and exited
+    # instead of monitoring forever. That is THE reason the guardian lapsed.
+    param([string]$Name, [string]$ScriptPath, [string]$TaskArgs)
     # Launch through wscript.exe + launch_hidden.vbs so PowerShell starts with a
     # truly hidden console (SW_HIDE at creation) -- this is the ONLY way to stop
     # the console-window flash; -WindowStyle Hidden and the task Hidden flag both
@@ -65,17 +70,26 @@ function Register-StackTask {
     $scriptLeaf = Split-Path $ScriptPath -Leaf
     $vbs = Join-Path $BRIDGE_DIR 'launch_hidden.vbs'
     $action = New-ScheduledTaskAction -Execute 'wscript.exe' `
-        -Argument "`"$vbs`" $scriptLeaf $Args" `
+        -Argument "`"$vbs`" $scriptLeaf $TaskArgs" `
         -WorkingDirectory $BRIDGE_DIR
-    # Triggers: AtLogOn (normal case) + AtStartup (so it comes up after a reboot
-    # before/without an interactive login, given the box auto-logs-in). NO
-    # periodic repeat trigger -- that flashed a window every cycle. Revival is
-    # handled by RestartOnFailure below: the watcher/monitor scripts are written
-    # to NEVER exit 0 (terminal `exit 1`), so any death is a failure the task
-    # restarts -- with no timer, hence no flashing.
+    # Triggers: AtLogOn + AtStartup + a 3-MINUTE REPEAT (the belt-and-suspenders).
+    # Why the repeat is back: RestartCount only fires on a FAILURE exit. But a
+    # clean STOP (system, a restart, a manual stop) ends the process with no
+    # failure and no relaunch -- which is EXACTLY how the guardian lapsed (it sat
+    # Ready/Result=0/NextRun=empty for 3+ hours, leaving the agents unwatched).
+    # A periodic repeat covers EVERY death mode (clean exit, kill, stop, crash).
+    # It used to flash a console window each cycle -- that's now solved by the
+    # wscript/VBS hidden launch, so the repeat is completely silent. With
+    # MultipleInstances=IgnoreNew, the repeat is a no-op while already running
+    # (no duplicates) and a resurrection if it ever stopped. This is the fix that
+    # makes "go to sleep" actually safe.
+    $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) `
+        -RepetitionInterval (New-TimeSpan -Minutes 3)
+    $repeat.Repetition.StopAtDurationEnd = $false  # repeat indefinitely
     $trigger = @(
         (New-ScheduledTaskTrigger -AtLogOn -User $user),
-        (New-ScheduledTaskTrigger -AtStartup)
+        (New-ScheduledTaskTrigger -AtStartup),
+        $repeat
     )
     $settings = New-ScheduledTaskSettingsSet `
         -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
@@ -92,8 +106,8 @@ function Register-StackTask {
     Write-Host "Registered: $Name"
 }
 
-Register-StackTask -Name $WatchdogName -ScriptPath $START_ALL -Args '-Monitor -Bot All'
-Register-StackTask -Name $ReviveName   -ScriptPath $REVIVE    -Args ''
+Register-StackTask -Name $WatchdogName -ScriptPath $START_ALL -TaskArgs '-Monitor -Bot All'
+Register-StackTask -Name $ReviveName   -ScriptPath $REVIVE    -TaskArgs ''
 
 Write-Host ""
 Write-Host "Starting both tasks now..."

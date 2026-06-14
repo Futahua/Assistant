@@ -332,6 +332,17 @@ Show-Status
 # Monitor mode
 # ---------------------------------------------------------------------------
 if ($Monitor) {
+    # SINGLE-INSTANCE GUARD (critical): without this, every launch of -Monitor
+    # spawns another immortal while($true) loop that never exits. They accumulate
+    # (we found 16 at once), each doing stop+start of the whole stack, all
+    # colliding on the single Discord token -> the restart storm that took the
+    # web UI down. This mutex makes a duplicate monitor exit instantly, so only
+    # ONE monitor can ever run at a time. See restart-storm-root-cause notes.
+    $script:MonitorMutex = New-Object System.Threading.Mutex($false, 'Global\OpenClawStackMonitor')
+    if (-not $script:MonitorMutex.WaitOne(0)) {
+        Write-Output "=== Monitor already running (single-instance guard) -- exiting. ==="
+        return
+    }
     Write-Output "=== Monitor mode ($Bot): checking every 60s, Ctrl+C to stop ==="
     while ($true) {
         Start-Sleep -Seconds 60
