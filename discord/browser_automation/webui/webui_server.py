@@ -2396,6 +2396,11 @@ async def ws_handler(websocket):
                     history=data.get("history") or [],
                 )
 
+            elif msg_type == "spine":
+                # Unified-spine route: one request -> router picks web/code ->
+                # the unified loop runs it, streaming each step live to the UI.
+                await handle_spine_request(data.get("prompt", ""))
+
             elif msg_type == "stop":
                 await handle_stop_request()
 
@@ -2523,6 +2528,89 @@ def extract_file_outputs(answer: str, extra_paths=None) -> list:
         seen.add(path_str)
         files.append({"name": p.name, "path": path_str})
     return files
+
+
+async def handle_spine_request(prompt: str):
+    """Unified-spine entry point from the Web UI.
+
+    Routes one plain-English request to the right surface (web/code) and runs the
+    unified loop, streaming each step's narration live to the chat bubble via
+    broadcast(type='agent_step'). Additive and isolated — the existing 'query'
+    path is untouched, so this can fail without affecting the normal assistant.
+    """
+    prompt = (prompt or "").strip()
+    if not prompt:
+        return
+    try:
+        import sys as _sys
+        from pathlib import Path as _Path
+        _disc = _Path(__file__).resolve().parents[2]  # …/discord
+        if str(_disc) not in _sys.path:
+            _sys.path.insert(0, str(_disc))
+        from agent_core.router import route_and_run
+        from agent_core.web_surface import WebSurface
+        from agent_core.code_surface import CodeSurface
+        from ..opencode_client import OpenCodeClient
+    except Exception as e:
+        await broadcast({"type": "error", "message": f"Spine unavailable: {e}"})
+        return
+
+    # The model-agnostic reasoning core (same fast HTTP-direct path the web agent
+    # uses). Resolve the OpenCode server password robustly: env first, else read
+    # the bridge .env directly — so the spine works regardless of which process
+    # hosts the Web UI (the audit harness, for instance, doesn't load that .env).
+    _server_pass = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
+    if not _server_pass:
+        try:
+            _bridge_env = WORKSPACE_ROOT / "discord" / "discord-bridge" / ".env"
+            if _bridge_env.exists():
+                for _line in _bridge_env.read_text(encoding="utf-8").splitlines():
+                    _line = _line.strip()
+                    if _line.startswith("OPENCODE_SERVER_PASSWORD="):
+                        _server_pass = _line.split("=", 1)[1].strip()
+                        break
+        except Exception:
+            pass
+    _cfg = getattr(shared_browser_mgr, "config", None) or _DummyCfg()
+    _client = OpenCodeClient.from_config(_cfg)
+    if _server_pass:
+        _client.server_pass = _server_pass
+
+    async def reason(system: str, user: str) -> str:
+        return await _client.reason(system, user)
+
+    # Surfaces available right now. Web needs the live browser manager.
+    surfaces = {}
+    if shared_browser_mgr is not None:
+        surfaces["web"] = WebSurface(shared_browser_mgr)
+    surfaces["code"] = CodeSurface(cwd=str(WORKSPACE_ROOT))
+
+    # Stream each step's narration live into the chat bubble.
+    async def on_trace(step_trace):
+        await broadcast(step_trace.to_message())
+
+    await broadcast({"type": "agent_step_begin", "prompt": prompt})
+    try:
+        chosen, result = await route_and_run(
+            prompt, surfaces, reason, max_steps=10, on_trace=on_trace,
+        )
+        await broadcast({
+            "type": "agent_answer",
+            "surface": chosen,
+            "status": result.status,
+            "answer": result.answer,
+            "steps": result.steps,
+        })
+    except Exception as e:
+        logger.exception("Spine request failed")
+        await broadcast({"type": "error", "message": f"Spine run failed: {e}"})
+
+
+class _DummyCfg:
+    """Fallback config if the browser manager isn't up — OpenCodeClient reads
+    agent_opencode_url / agent_opencode_model off it with safe defaults."""
+    agent_opencode_url = "http://localhost:4099"
+    agent_opencode_model = "opencode/big-pickle"
 
 
 async def handle_query_request(prompt: str, research_mode: bool = True,

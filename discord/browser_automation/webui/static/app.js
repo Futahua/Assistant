@@ -1660,6 +1660,26 @@
         else if (data.type === 'screencast_error') { setScreencastActive(false); setAutomationViewerStatus(data.message || 'Screencast error.', true); }
         // ── Human-in-the-loop steering (Task 3) ─────────────────────────────
         else if (data.type === 'user_action_result') handleUserActionResult(data);
+        // ── Unified spine: live step narration ──────────────────────────────
+        else if (data.type === 'agent_step_begin') handleSpineBegin(data);
+        else if (data.type === 'agent_step') handleSpineStep(data);
+        else if (data.type === 'agent_answer') handleSpineAnswer(data);
+    }
+
+    // ── Unified spine narration (plumbing-first: append steps as plain lines;
+    // rich step-cards + collapse-into-answer come in the follow-up round) ────
+    let spineSteps = [];
+    function handleSpineBegin(data) {
+        spineSteps = [];
+        appendSystemMessage(`▸ Spine: routing "${data.prompt}"…`);
+    }
+    function handleSpineStep(data) {
+        spineSteps.push(data);
+        const line = `  ${data.step}. [${data.surface}] saw: ${data.saw} → ${data.tool} → ${data.status}: ${data.summary}`;
+        appendSystemMessage(line);
+    }
+    function handleSpineAnswer(data) {
+        appendSystemMessage(`✓ [${data.surface}] (${data.status}, ${data.steps} steps): ${data.answer}`);
     }
 
     function handleStateSync(state) {
@@ -1794,6 +1814,16 @@
                         }));
                     }
                     socket.send(JSON.stringify(payload));
+                    resetInputAfterSend();
+                    return;
+                }
+                // Unified-spine route: "/spine <request>" or "/do <request>".
+                // One door — routes to web/code and streams each step live.
+                // Additive: the normal query path below is unchanged.
+                const spineMatch = prompt.match(/^\/(spine|do)\s+([\s\S]+)$/i);
+                if (spineMatch) {
+                    spineSteps = [];
+                    socket.send(JSON.stringify({ type: 'spine', prompt: spineMatch[2].trim() }));
                     resetInputAfterSend();
                     return;
                 }
