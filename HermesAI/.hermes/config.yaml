@@ -343,8 +343,8 @@ memory:
   user_char_limit: 1375
   provider: ''
 delegation:
-  model: google/gemini-2.5-flash
-  provider: opencode-zen
+  model: opencode/big-pickle
+  provider: opencode
   base_url: ''
   api_key: ''
   api_mode: ''
