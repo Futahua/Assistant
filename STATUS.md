@@ -54,19 +54,57 @@ on the right surface. Ran fully isolated — the live system was not touched.
 - **Loop detection + backtracking**, **SQLite task memory** (few-shot), **services
   dashboard** + live auth, **custom OpenAI-compatible endpoint config** (hot-reloads,
   no restart), **interactive screencast** (click-to-steer).
-- **Phone-revive recovery**: post `!revive` in Discord to rebuild the dead stack;
-  Task Scheduler watchdog + `revive_watcher.ps1` (no window flashing, never stays dead).
 - **The spine** (above) — contract, loop, router, web + code surfaces. Milestone reached.
+- **Reliability skeleton — FIXED & VERIFIED.** Root cause of "agents kept dying" found:
+  multiple competing auto-restart keepers + accumulating immortal `start_all -Monitor`
+  instances colliding on the single Discord token (a restart storm). Fixes: a
+  single-instance mutex on `-Monitor` (gated *before* the stop+start), a 2-strike
+  bridge-restart debounce, redundant boot launcher retired. Verified stable over
+  multiple 7-min watches.
+- **Guardian health light — the safety net is now VISIBLE.** The monitor writes
+  `guardian_heartbeat.txt` each cycle; the services dashboard shows a green/red
+  "Guardian" row so the owner can *see* auto-recovery is alive, not trust that it is.
+- **Skill-ingraining VERIFIED real.** Confirmed end-to-end that Hermes genuinely
+  learns → persists a skill to disk → recalls it in a *fresh* session (zero re-learn).
+  The keystone of the vision ("learn once, keep forever") is real, not aspirational.
 
-## What's next (all additive — no rebuilds)
+## The North Star (the owner's actual vision)
 
-1. **HITL as loop properties** — approve-before-act for destructive actions + clean
-   structured errors (partly built: the approver + `destructive`/`terminal` flags exist).
-2. **Wire the one-door router into the Discord bridge** — so the owner uses it from the phone.
-3. **DesktopSurface** — UIA tree + Win32 tools + input lock, as a *third hand* that
-   plugs into the same loop (no loop changes). The headline differentiator.
-4. **The team of engineers** — a coordinator that spawns Hermes sub-agents, each able
-   to act on any surface, all sharing memory.
+> *Prompt once. It researches its own path, leverages every system and mind it has,
+> does the real multi-step work, learns the skill, and ingrains it so the second time
+> costs nothing. The owner supplies intent; the system supplies capability. "Prompt →
+> done → sleep" — where the complexity happens invisibly, NOT dumbed down.*
+
+The earlier "team of agents" the owner hand-built (3 bots pinging each other) was the
+right dream missing its foundation. The work below is that foundation made automatic.
+
+## What's verified-real and ready to build on
+
+- **It stays alive** (guardian, fixed + visible) ✅
+- **It remembers what it learns** (skill-ingraining, verified) ✅
+- **One agent, any surface** (spine milestone) ✅
+- A home for the owner's **approve-once gate** already exists: Hermes `skills_guard`
+  (`skills.guard_agent_created`) can gate a new agent-created skill before it's trusted.
+
+## What's next (toward the vision, all additive)
+
+1. **Approve-once skill flow** — wire the owner's "approve a new skill the first time,
+   then it's permanent" decision onto Hermes's `skills_guard`. The least involvement
+   the finished system should ever need from the owner.
+2. **Automatic research/collaboration loop** — make the agent consult other agents/web
+   LLMs and self-correct on its own (what the owner did by hand with 3 bots).
+3. **Connectors it learns once** — calendar, smart home, etc.: wire a connector once,
+   it learns and keeps the skill forever.
+4. **DesktopSurface** — UIA tree + Win32 tools + input lock, a *third hand* on the same
+   loop (no loop changes). The headline differentiator, sequenced after the above.
+
+## Useful knobs (how the owner controls it)
+
+- **Recovery is automatic** — the Guardian (watchdog) revives any dead bot every ~60s
+  and is now visible on the dashboard. Manual override: `!revive` in Discord, or run
+  `start_all.ps1`.
+- **`/spine <request>`** in the Web UI chat routes a request to web/code automatically
+  and streams each step (early; talking to Hermes directly is still the proven path).
 
 ## Explicitly NOT building (keeps it finishable)
 
