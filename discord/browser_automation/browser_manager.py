@@ -241,15 +241,18 @@ class BrowserManager:
         logger.info("Starting BrowserManager (persistent contexts) ...")
         self.playwright = await async_playwright().start()
 
-        # Pre-initialize contexts for each provider
-        for provider in self.adapters:
-            try:
-                context = await self.session_manager.get_context(self.playwright, provider)
-                self.contexts[provider] = context
-                self._register_context_listeners(context)
-                logger.info("[%s] Persistent browser context created", provider)
-            except Exception as e:
-                logger.exception("[%s] Failed to create persistent context: %s", provider, e)
+        # Pre-initialize contexts for each provider if prewarm is enabled
+        if self.config.prewarm:
+            for provider in self.adapters:
+                try:
+                    context = await self.session_manager.get_context(self.playwright, provider)
+                    self.contexts[provider] = context
+                    self._register_context_listeners(context)
+                    logger.info("[%s] Persistent browser context created", provider)
+                except Exception as e:
+                    logger.exception("[%s] Failed to create persistent context: %s", provider, e)
+        else:
+            logger.info("Skipping browser contexts prewarming (prewarm=False)")
 
         self._setup_signal_handlers()
 

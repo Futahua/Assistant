@@ -387,6 +387,47 @@ body {
   animation: blink-light 1.5s infinite;
 }
 
+/* --- Live capability registry panel (Task 7) --- */
+.services-status-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.service-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-black);
+}
+.service-row .service-dot {
+  flex: 0 0 auto;
+}
+.service-row .service-name {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.service-row .service-meta {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+/* An authenticated provider gets a small filled square accent next to its name. */
+.service-row.authed .service-name::after {
+  content: " ◆";
+  color: var(--olive-green);
+}
+.service-row.auth-expired .service-name::after {
+  content: " ◇";
+  color: var(--dusty-rose);
+}
+
 /* --- Center Coordinator Chat Canvas --- */
 .messages-container {
   flex: 1;

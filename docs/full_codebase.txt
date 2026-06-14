@@ -1,0 +1,812 @@
+================================================================================
+ FULL CODEBASE — Hybrid Agent Architecture
+================================================================================
+ Generated: 2026-06-09
+ Source: discord/browser_automation/ + discord/discord-bridge/main.py (routing block)
+
+================================================================================
+ FILE 1: workflow_planner.py  (106 lines)
+================================================================================
+
+"""Agent-loop decision engine — decides the next step based on current context."""
+
+from __future__ import annotations
+
+import json
+import logging
+import re as _re
+from dataclasses import dataclass, field
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+MAX_STEPS = 8
+
+
+@dataclass
+class WorkflowStep:
+    action: str
+    params: dict = field(default_factory=dict)
+
+
+@dataclass
+class WorkflowContext:
+    outputs: list[str] = field(default_factory=list)
+    last_result: str = ""
+    step_count: int = 0
+
+
+async def decide_next_step(
+    context: WorkflowContext,
+    browser_mgr: Any,
+    model_name: str | None = None,
+) -> WorkflowStep:
+    """Decide the next action given the current context.
+
+    Returns a WorkflowStep with action in:
+      search | extract | browse | web_llm | answer
+    """
+    context_summary = (
+        f"Steps completed: {context.step_count}\n"
+    )
+    if context.outputs:
+        context_summary += "Previous step results:\n"
+        for i, out in enumerate(context.outputs, 1):
+            context_summary += f"  Step {i}: {str(out)[:300]}\n"
+
+    prompt = (
+        "You are a workflow agent. Decide the next action.\n\n"
+        f"{context_summary}\n"
+        "Available actions:\n"
+        '- "search" — web search. Params: query\n'
+        '- "extract" — fetch a URL. Params: url\n'
+        '- "browse" — interactive browser agent. Params: prompt\n'
+        '- "web_llm" — query a web LLM. Params: provider, prompt\n'
+        '- "answer" — final response. Params: response\n\n'
+        "When answering:\n"
+        "- Read all previous step results carefully\n"
+        "- Provide a complete, natural response in the user's language\n"
+        "- Don't list the steps themselves — just give the answer\n"
+        "- If you need more info, pick a non-answer action\n\n"
+        "Response format — ONLY valid JSON, no markdown:\n"
+        '{"action": "search|extract|browse|web_llm|answer", "params": {...}}\n'
+    )
+
+    try:
+        from .opencode_client import OpenCodeClient
+
+        cfg = getattr(browser_mgr, "config", None)
+        if not cfg:
+            return WorkflowStep("answer", {"response": "No configuration available."})
+        client = OpenCodeClient.from_config(cfg, model_name)
+        messages = await client.complete(
+            prompt,
+            timeout=60,
+            poll_count=30,
+            poll_interval=2.0,
+        )
+    except Exception as e:
+        logger.warning("Decide next step LLM call failed: %s", e)
+        if context.outputs:
+            return WorkflowStep("answer", {"response": str(context.outputs[-1])})
+        return WorkflowStep("search", {"query": context.last_result})
+
+    try:
+        for msg in messages:
+            info = msg.get("info", {})
+            if info.get("role") != "assistant":
+                continue
+            for part in msg.get("parts", []):
+                if part.get("type") != "text":
+                    continue
+                text = part.get("text", "").strip()
+                json_match = _re.search(r"\{.*\}", text, _re.DOTALL)
+                if json_match:
+                    parsed = json.loads(json_match.group())
+                    action = str(parsed.get("action", "answer"))
+                    params = parsed.get("params", {})
+                    if not isinstance(params, dict):
+                        params = {}
+                    return WorkflowStep(action=action, params=params)
+    except Exception as e:
+        logger.warning("Decision parse failed: %s", e)
+
+    if context.outputs:
+        return WorkflowStep("answer", {"response": str(context.outputs[-1])})
+    return WorkflowStep("search", {"query": context.last_result})
+
+
+================================================================================
+ FILE 2: workflow_executor.py  (158 lines)
+================================================================================
+
+"""Workflow executor — agent-loop: decide → dispatch → observe → repeat."""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any, Callable, Coroutine
+
+from .workflow_planner import WorkflowStep, WorkflowContext, decide_next_step, MAX_STEPS
+
+logger = logging.getLogger(__name__)
+
+
+class WorkflowExecutor:
+    """Agent-loop executor: after each step, decide the next action."""
+
+    def __init__(
+        self,
+        browser_mgr: Any,
+        model_name: str | None = None,
+    ) -> None:
+        self.browser_mgr = browser_mgr
+        self.model_name = model_name
+
+    async def execute(
+        self,
+        initial_prompt: str,
+        progress_callback: Callable[[str, str], Coroutine] | None = None,
+    ) -> str:
+        """Run the agent loop until answer or MAX_STEPS reached.
+
+        ``progress_callback`` is called before each non-answer step with
+        ``(action_emoji, status_text)``, e.g. ``("🔍", "searching for news...")``.
+        """
+        context = WorkflowContext()
+        context.last_result = initial_prompt
+
+        while context.step_count < MAX_STEPS:
+            decision = await decide_next_step(context, self.browser_mgr, self.model_name)
+            context.step_count += 1
+
+            logger.info(
+                "Agent step %d/%d: action=%s",
+                context.step_count, MAX_STEPS, decision.action,
+            )
+
+            if decision.action == "answer":
+                if context.step_count == 1:
+                    # First step answering without doing any work —
+                    # the LLM is ignoring the workflow. Fall back to answer
+                    # with the response if it's substantial, otherwise
+                    # return empty to let the caller fall through.
+                    resp = decision.params.get("response", "").strip()
+                    if len(resp) > 50:
+                        return resp
+                    # Not a real answer — the LLM blew off the request.
+                    # Force a search with the original prompt.
+                    logger.info("Answer on step 1 rejected (too short/empty), forcing search")
+                    result = await self._search(
+                        WorkflowStep("search", {"query": context.last_result}),
+                        context,
+                    )
+                    context.outputs.append(result)
+                    context.last_result = result
+                    continue
+                return decision.params.get("response", decision.params.get("prompt", ""))
+
+            if progress_callback:
+                emoji, summary = self._step_summary(decision, context)
+                await progress_callback(emoji, summary)
+
+            result = await self._dispatch(decision, context)
+            context.outputs.append(result)
+            context.last_result = result
+
+        return context.last_result or "I reached the step limit without finding an answer."
+
+    def _step_summary(self, step: WorkflowStep, context: WorkflowContext) -> tuple[str, str]:
+        """Return (emoji, status_text) for a step."""
+        action = step.action
+        params = step.params
+        if action == "search":
+            q = params.get("query", "")[:60]
+            return "\U0001f50d", f"searching for {q}..."
+        elif action == "extract":
+            u = params.get("url", params.get("input", ""))[:60]
+            return "\U0001f4c4", f"extracting content from {u}..."
+        elif action == "browse":
+            p = params.get("prompt", params.get("input", ""))[:60]
+            return "\U0001f310", f"browsing: {p}..."
+        elif action == "web_llm":
+            prov = params.get("provider", "auto")
+            p = params.get("prompt", params.get("input", ""))[:60]
+            return "\U0001f916", f"asking {prov}: {p}..."
+        return "\u2753", f"running {action}..."
+
+    async def _dispatch(self, step: WorkflowStep, context: WorkflowContext) -> str:
+        handler_map = {
+            "search": self._search,
+            "extract": self._extract,
+            "browse": self._browse,
+            "web_llm": self._web_llm,
+        }
+        handler = handler_map.get(step.action)
+        if not handler:
+            return f"Unknown action: {step.action}"
+        try:
+            return await handler(step, context)
+        except Exception as e:
+            logger.warning("Step %s failed: %s", step.action, e)
+            return f"Step failed: {e}"
+
+    async def _search(self, step: WorkflowStep, context: WorkflowContext) -> str:
+        from .search_providers import web_search
+
+        query = step.params.get("query", step.params.get("input", ""))
+        if not query:
+            query = context.last_result
+        config = self.browser_mgr.config
+        max_results = getattr(config, "agent_search_max_results", 5)
+        results = await web_search(query, config, max_results=max_results)
+        if not results:
+            return "No search results found."
+
+        lines = []
+        for i, r in enumerate(results, 1):
+            lines.append(f"{i}. **{r.title}**\n   {r.url}\n   {r.snippet}")
+        return "\n\n".join(lines)
+
+    async def _extract(self, step: WorkflowStep, context: WorkflowContext) -> str:
+        from .extract import extract_url
+
+        url = step.params.get("url", step.params.get("input", ""))
+        if not url:
+            url_match = re.search(r"https?://\S+", str(step.params))
+            if url_match:
+                url = url_match.group(0).rstrip(".,;:!?)")
+        if not url:
+            return "No URL found to extract."
+        config = self.browser_mgr.config
+        max_chars = getattr(config, "agent_extract_max_chars", 5000)
+        return await extract_url(url, max_chars=max_chars)
+
+    async def _browse(self, step: WorkflowStep, context: WorkflowContext) -> str:
+        from .agent_controller import web_do
+
+        prompt = step.params.get("prompt", step.params.get("input", "browse the web"))
+        return await web_do(prompt, self.browser_mgr, model_name=self.model_name)
+
+    async def _web_llm(self, step: WorkflowStep, context: WorkflowContext) -> str:
+        provider = step.params.get("provider", "auto")
+        prompt = step.params.get("prompt", step.params.get("input", ""))
+        if not prompt:
+            return "No prompt provided for web LLM."
+        result = await self.browser_mgr.query(provider, prompt)
+        if result.success:
+            return result.response
+        return f"Web LLM ({provider}) failed: {result.error}"
+
+
+================================================================================
+ FILE 3: task_executor.py  (124 lines)
+================================================================================
+
+"""TaskExecutor — routes prompts to search / extract / browse / answer tiers.
+
+Ownership (per spec):
+  TaskExecutor owns: routing, dispatch, fallback behavior
+  TaskExecutor never directly manipulates Playwright objects (invariant 3).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+
+class TaskExecutor:
+    """Peers search / extract / browse / answer as independent methods.
+
+    Usage:
+        executor = TaskExecutor(browser_mgr, model_name=MODEL_NAME)
+        mode, result = await executor.execute(prompt)
+    """
+
+    def __init__(
+        self,
+        browser_mgr: Any,
+        model_name: str | None = None,
+    ) -> None:
+        self.browser_mgr = browser_mgr
+        self.model_name = model_name
+
+    async def execute(self, prompt: str) -> tuple[str, str]:
+        """Route ``prompt`` to the best mode and return ``(mode, result)``.
+
+        Returns ``("answer", "")`` if the LLM decides the prompt doesn't need
+        live web access, or if all tiers fail and fallback kicks in.
+        """
+        from .agent_controller import _browse_decision
+
+        decision = await _browse_decision(prompt, self.browser_mgr, self.model_name)
+
+        # "workflow" mode means multi-step agent-loop needed — pass through
+        if decision.mode == "workflow":
+            logger.info(
+                "TaskExecutor mode=workflow confidence=%.2f reason=%s",
+                decision.confidence, decision.reason,
+            )
+            return "workflow", ""
+
+        handler_map = {
+            "search": self.search,
+            "extract": self.extract,
+            "browse": self.browse,
+            "answer": self.answer,
+        }
+        handler = handler_map.get(decision.mode, self.answer)
+
+        logger.info(
+            "TaskExecutor mode=%s confidence=%.2f reason=%s",
+            decision.mode, decision.confidence, decision.reason,
+        )
+
+        if decision.confidence >= 0.85:
+            result = await handler(prompt)
+            logger.info("TaskExecutor result mode=%s len=%d", decision.mode, len(result))
+            return decision.mode, result
+
+        if decision.confidence >= 0.6:
+            try:
+                result = await handler(prompt)
+                logger.info("TaskExecutor result mode=%s len=%d", decision.mode, len(result))
+                return decision.mode, result
+            except Exception as e:
+                logger.warning(
+                    "TaskExecutor %s failed (confidence=%.2f), falling back: %s",
+                    decision.mode, decision.confidence, e,
+                )
+                return "answer", ""
+
+        logger.info("TaskExecutor confidence %.2f below 0.6 threshold, falling back to answer", decision.confidence)
+        return "answer", ""
+
+    async def search(self, prompt: str) -> str:
+        """Perform a web search and format results."""
+        from .search_providers import web_search
+
+        config = self.browser_mgr.config
+        max_results = getattr(config, "agent_search_max_results", 5)
+        results = await web_search(prompt, config, max_results=max_results)
+        if not results:
+            return "No search results found."
+
+        lines = []
+        for i, r in enumerate(results, 1):
+            lines.append(f"{i}. **{r.title}**\n   {r.url}\n   {r.snippet}")
+        return "\n\n".join(lines)
+
+    async def extract(self, prompt: str) -> str:
+        """Extract content from a URL in the prompt."""
+        url_match = re.search(r"https?://\S+", prompt)
+        if not url_match:
+            return "No URL found in prompt to extract."
+        url = url_match.group(0).rstrip(".,;:!?)")
+
+        from .extract import extract_url
+
+        config = self.browser_mgr.config
+        max_chars = getattr(config, "agent_extract_max_chars", 5000)
+        return await extract_url(url, max_chars=max_chars)
+
+    async def browse(self, prompt: str) -> str:
+        """Launch a full browser agent session via web_do()."""
+        from .agent_controller import web_do
+
+        return await web_do(
+            prompt,
+            self.browser_mgr,
+            model_name=self.model_name,
+        )
+
+    async def answer(self, prompt: str) -> str:
+        """No-op: return empty to let the normal chat handler respond."""
+        return ""
+
+
+================================================================================
+ FILE 4: agent_controller.py  —  BrowseDecision + _browse_decision excerpt
+        (full file: lines 1-639 of 1686)
+================================================================================
+
+"""Agentic browser controller — AX-tree-driven web agent for /web-do."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+import time
+import urllib.request
+import urllib.error
+from datetime import datetime
+from pathlib import Path
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Literal
+
+logger = logging.getLogger(__name__)
+
+
+async def _async_urlopen(req: urllib.request.Request, timeout: int = 5) -> object:
+    """Non-blocking wrapper around urllib.request.urlopen."""
+    return await asyncio.to_thread(urllib.request.urlopen, req, timeout=timeout)
+
+
+# ── AgentContext ──────────────────────────────────────────────────────
+
+@dataclass
+class AgentContext:
+    """Bundles agent execution state to avoid growing parameter lists."""
+    page: Any
+    objective: str
+    history: list
+    notebook: dict
+    config: Any
+    screenshots_dir: str
+    console_capture: 'ConsoleCapture | None' = None
+    cancel_token: 'asyncio.Event | None' = None
+    trace_entries: list = field(default_factory=list)
+    what_succeeded: list = field(default_factory=list)
+    last_extract: str = ""
+    seen_states: list = field(default_factory=list)
+
+
+class ConsoleCapture:
+    """Captures browser console logs with bounded storage."""
+
+    def __init__(self, page: Any, maxlen: int = 500):
+        self._logs: deque = deque(maxlen=maxlen)
+        self._page = page
+        self._handler = None
+        self._attach()
+
+    def _attach(self):
+        async def _on_console(msg):
+            self._logs.append({
+                "type": msg.type,
+                "text": msg.text,
+                "time": time.time(),
+            })
+        self._handler = _on_console
+        self._page.on("console", _on_console)
+
+    def detach(self):
+        if self._handler and self._page:
+            try:
+                self._page.remove_listener("console", self._handler)
+            except Exception:
+                pass
+        self._handler = None
+
+    def tail(self, n: int = 20) -> list[dict]:
+        return list(self._logs)[-n:]
+
+    async def evaluate(self, js: str) -> str:
+        result = await self._page.evaluate(js)
+        return str(result)
+
+    def __del__(self):
+        self.detach()
+
+
+# ── State constants ───────────────────────────────────────────────────
+
+STATE_STARTING = "Starting"
+STATE_NAVIGATING = "Navigating"
+STATE_SEARCHING = "Searching"
+STATE_READING = "Reading page"
+STATE_EXTRACTING = "Extracting content"
+STATE_THINKING = "Planning next step"
+STATE_BLOCKED = "Blocked"
+STATE_COMPLETED = "Completed"
+STATE_FAILED = "Failed"
+STATE_CANCELLED = "Cancelled"
+
+# ── Tool / Skill registry definitions ─────────────────────────────────
+
+@dataclass
+class ToolDefinition:
+    name: str
+    description: str
+    handler: Any = None
+    requires_page: bool = True
+    schema: dict | None = None
+
+
+@dataclass
+class BrowseDecision:
+    """Structured routing decision from the browse-mode router."""
+    mode: Literal["answer", "search", "extract", "browse", "workflow"]
+    confidence: float
+    reason: str
+
+
+# ── Experience note helpers ───────────────────────────────────────────
+
+def load_experience(path: Path, domain: str) -> dict | None:
+    try:
+        if not path.exists():
+            return None
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data.get(domain)
+    except Exception:
+        return None
+
+def save_experience(path: Path, domain: str, outcome: str, block_type: str | None) -> None:
+    if outcome not in ("success", "blocked", "failed", "cancelled"):
+        return
+    try:
+        data = {}
+        if path.exists():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+            except Exception:
+                data = {}
+        entry = data.get(domain, {
+            "success_count": 0, "failure_count": 0,
+            "block_types": [], "last_seen": "",
+        })
+        if outcome == "success":
+            entry["success_count"] = entry.get("success_count", 0) + 1
+        else:
+            entry["failure_count"] = entry.get("failure_count", 0) + 1
+        if block_type and block_type not in entry.get("block_types", []):
+            entry.setdefault("block_types", []).append(block_type)
+        entry["last_seen"] = time.strftime("%Y-%m-%d")
+        entry["last_outcome"] = outcome
+        data[domain] = entry
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    except Exception as e:
+        logger.warning("Failed to save experience notes: %s", e)
+
+# ── Checkpoint helpers ────────────────────────────────────────────────
+
+def save_checkpoint(path: Path, state: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state, default=str), encoding="utf-8")
+        logger.debug("Checkpoint saved: step %s", state.get("step"))
+    except Exception as e:
+        logger.warning("Failed to save checkpoint: %s", e)
+
+def load_checkpoint(path: Path) -> dict | None:
+    try:
+        if not path.exists():
+            return None
+        return json.loads(path.read_text(encoding="utf-8"))
+    except Exception as e:
+        logger.warning("Failed to load checkpoint: %s", e)
+        return None
+
+
+# ── Agent screenshot helper ───────────────────────────────────────────
+
+async def take_agent_screenshot(ctx: AgentContext, label: str = "") -> str | None:
+    """Take a screenshot and save to disk, returning the file path."""
+    import io
+    from PIL import Image
+    try:
+        screenshot_bytes = await ctx.page.screenshot(timeout=10000)
+        img = Image.open(io.BytesIO(screenshot_bytes))
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        safe_label = re.sub(r'[^\w\-_]', '_', label)[:40] if label else "step"
+        filename = f"agent_{timestamp}_{safe_label}.png"
+        filepath = Path(ctx.screenshots_dir) / filename
+        filepath.parent.mkdir(parents=True, exist_ok=True)
+        img.save(str(filepath))
+        logger.info("Agent screenshot saved: %s", filepath)
+        return str(filepath)
+    except Exception as e:
+        logger.warning("Failed to take agent screenshot: %s", e)
+        return None
+
+
+# ── Browse decision ───────────────────────────────────────────────────
+
+async def _browse_decision(
+    user_message: str,
+    browser_mgr: Any,
+    model_name: str | None = None,
+) -> BrowseDecision:
+    """Structured router: returns BrowseDecision with mode/confidence/reason.
+
+    Uses OpenCodeClient for the create-session / dispatch / poll flow.
+    Falls back to BrowseDecision(mode="answer", confidence=0.0, ...) on error.
+    """
+    if not user_message or not user_message.strip():
+        return BrowseDecision(mode="answer", confidence=0.0, reason="empty message")
+    try:
+        cfg = browser_mgr.config
+        if not getattr(cfg, "agent_browse_mode_enabled", True):
+            return BrowseDecision(mode="answer", confidence=0.0, reason="browse-mode disabled")
+    except Exception:
+        return BrowseDecision(mode="answer", confidence=0.0, reason="config error")
+
+    decision_prompt = (
+        "You are a routing engine. A user sent a message to an AI assistant.\n"
+        "Your ONLY job is to decide how to handle this message.\n\n"
+        "Reply with ONLY a JSON object — no explanation, no markdown.\n\n"
+        'Possible modes:\n'
+        '- "search": needs current information a search engine can find (news, prices, recent events)\n'
+        '- "extract": user provided a URL and just wants its content extracted\n'
+        '- "browse": needs interactive browser (login, forms, multi-page navigation)\n'
+        '- "workflow": needs MULTIPLE dependent capabilities — e.g. search THEN extract a result THEN analyze, or compare across sources, or research then summarize. Only use this if no single mode would suffice.\n'
+        '- "answer": assistant can answer from its training data without live web access\n\n'
+        'Important: if a single capability (search/extract/browse) can complete the request, use that mode instead of "workflow".\n\n'
+        'Response format:\n'
+        '{"mode": "search|extract|browse|workflow|answer", "confidence": 0.0-1.0, "reason": "short explanation"}\n\n'
+        f"User message: {user_message}"
+    )
+
+    try:
+        from .opencode_client import OpenCodeClient
+        client = OpenCodeClient.from_config(cfg, model_name)
+        messages = await client.complete(
+            decision_prompt,
+            timeout=30,
+            poll_count=15,
+            poll_interval=1.0,
+        )
+    except Exception as e:
+        logger.warning("Browse decision LLM call failed: %s", e)
+        return BrowseDecision(mode="answer", confidence=0.0, reason=f"LLM error: {e}")
+
+    try:
+        for msg in messages:
+            info = msg.get("info", {})
+            if info.get("role") != "assistant":
+                continue
+            for part in msg.get("parts", []):
+                if part.get("type") != "text":
+                    continue
+                text = part.get("text", "").strip()
+                # Try JSON parse
+                import re as _re
+                json_match = _re.search(r"\{.*\}", text, _re.DOTALL)
+                if json_match:
+                    parsed = json.loads(json_match.group())
+                    mode = parsed.get("mode", "answer")
+                    if mode not in ("answer", "search", "extract", "browse", "workflow"):
+                        mode = "answer"
+                    return BrowseDecision(
+                        mode=mode,
+                        confidence=float(parsed.get("confidence", 0.5)),
+                        reason=str(parsed.get("reason", "")),
+                    )
+                # Fallback: keyword match
+                lower = text.lower()
+                if "browse" in lower:
+                    return BrowseDecision(mode="browse", confidence=0.7, reason="keyword match")
+                if "search" in lower:
+                    return BrowseDecision(mode="search", confidence=0.7, reason="keyword match")
+                if "extract" in lower:
+                    return BrowseDecision(mode="extract", confidence=0.7, reason="keyword match")
+    except Exception as e:
+        logger.warning("Browse decision parse failed: %s", e)
+
+    return BrowseDecision(mode="answer", confidence=0.0, reason="no parseable response")
+
+
+async def browse_mode_decision(
+    user_message: str,
+    browser_mgr: Any,
+    model_name: str | None = None,
+) -> bool:
+    """Compatibility wrapper: returns True if browsing is appropriate.
+
+    Uses _browse_decision() internally, then applies routing policy:
+    """
+
+
+================================================================================
+ FILE 5: main.py routing block  (lines 2497–2588)
+================================================================================
+
+    if not prompt:
+        return
+
+    # ── Browse-mode decision ──────────────────────────────────
+    if browser_mgr and getattr(browser_mgr.config, "agent_browse_mode_enabled", True):
+        if not message.content.startswith("/"):
+            try:
+                executor = TaskExecutor(browser_mgr, model_name=MODEL_NAME)
+                mode, result = await executor.execute(prompt)
+
+                if mode == "workflow":
+                    try:
+                        log(f"Workflow triggered for: {prompt[:60]}")
+                        thinking = await message.channel.send(
+                            "\U0001f9e0 **Researching...**"
+                        )
+
+                        async def on_progress(emoji: str, status: str):
+                            try:
+                                await thinking.edit(
+                                    content=f"{emoji} **{status.capitalize()}**"
+                                )
+                            except Exception:
+                                pass
+
+                        wf_executor = WorkflowExecutor(browser_mgr, model_name=MODEL_NAME)
+                        result = await wf_executor.execute(prompt, progress_callback=on_progress)
+                        if result:
+                            await thinking.edit(content=result)
+                            return
+                    except Exception as wf_err:
+                        log(f"Workflow failed, falling back: {wf_err}")
+
+                if mode == "search":
+                    if result:
+                        log(f"Search triggered for: {prompt[:60]}")
+                        await message.channel.send(
+                            f"\U0001f50d **Search results:**\n\n{result}"
+                        )
+                        return
+                elif mode == "extract":
+                    if result:
+                        log(f"Extract triggered for: {prompt[:60]}")
+                        await message.channel.send(
+                            f"\U0001f4c4 **Extracted content:**\n\n{result}"
+                        )
+                        return
+                elif mode == "browse":
+                    log(f"Browse triggered for: {prompt[:60]}")
+                    thinking = await message.channel.send(
+                        "\U0001f50d **Researching...** Let me look that up for you."
+                    )
+                    await thinking.edit(content=result)
+                    if browser_mgr and browser_mgr._agent_context is not None:
+                        try:
+                            sp = browser_mgr.config.sessions_dir / "agent_session.json"
+                            browser_mgr.config.sessions_dir.mkdir(parents=True, exist_ok=True)
+                            await browser_mgr._agent_context.storage_state(path=str(sp))
+                        except Exception:
+                            pass
+                    return
+                # mode == "answer" -> fall through to normal chat
+            except Exception as auto_err:
+                log(f"Browse-mode failed, falling back to normal response: {auto_err}")
+
+    # Check if this is an Antigravity relay command
+    if await check_and_handle_relay(prompt, message.channel.send, message.author.id):
+        return
+
+    # Check if this is an OpenCode Desktop relay command
+    if await check_and_handle_opencode_relay(prompt, message.channel.send, message.author.id):
+        return
+
+    local_files = []
+    if message.attachments:
+        try:
+            temp_dir = Path(browser_mgr.config.downloads_dir)
+            temp_dir.mkdir(parents=True, exist_ok=True)
+            for att in message.attachments:
+                local_path = temp_dir / att.filename
+                await att.save(str(local_path))
+                local_files.append(str(local_path))
+                log(f"Downloaded text attachment {att.filename} to {local_path}")
+        except Exception as e:
+            log(f"Failed to download attachments: {e}")
+            await message.channel.send(f"⚠️ Failed to download attachments: {e}")
+            return
+
+    async with message.channel.typing():
+        async def send(text=None, **kwargs):
+            if text:
+                final_text = text
+
+
+================================================================================
+ END OF full_codebase.txt
+================================================================================

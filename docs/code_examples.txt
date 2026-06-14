@@ -1,0 +1,348 @@
+================================================================================
+ CODE EXAMPLES — After P0 refactor
+================================================================================
+
+--- workflow_states.py ---------------------------------------------------------
+
+from __future__ import annotations
+from enum import Enum, auto
+from dataclasses import dataclass
+
+
+class ResearchState(Enum):
+    INITIAL_SEARCH  = auto()
+    URL_SELECTION   = auto()
+    EXTRACTION      = auto()
+    ANALYSIS        = auto()
+    SYNTHESIS       = auto()
+    FINAL_RESPONSE  = auto()
+    FAILED          = auto()
+
+
+@dataclass
+class ResearchTransitions:
+    """Allowed next states for each state."""
+    map: dict[ResearchState, list[ResearchState]] = None
+
+    def __post_init__(self):
+        self.map = {
+            ResearchState.INITIAL_SEARCH: [ResearchState.URL_SELECTION, ResearchState.FAILED],
+            ResearchState.URL_SELECTION:  [ResearchState.EXTRACTION,    ResearchState.FAILED],
+            ResearchState.EXTRACTION:     [ResearchState.ANALYSIS,      ResearchState.FAILED],
+            ResearchState.ANALYSIS:       [ResearchState.SYNTHESIS,     ResearchState.FAILED],
+            ResearchState.SYNTHESIS:      [ResearchState.FINAL_RESPONSE, ResearchState.FAILED],
+            ResearchState.FINAL_RESPONSE: [],
+            ResearchState.FAILED:         [],
+        }
+
+    def allowed(self, state: ResearchState) -> list[ResearchState]:
+        return self.map.get(state, [])
+
+    def can_transition(self, current: ResearchState, next_: ResearchState) -> bool:
+        return next_ in self.allowed(current)
+
+
+--- workflow_context.py --------------------------------------------------------
+
+from __future__ import annotations
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Any
+from .workflow_states import ResearchState
+
+
+@dataclass
+class SearchResult:
+    query: str
+    urls: list[str]
+    snippets: list[str]
+    source: str
+
+@dataclass
+class ExtractionResult:
+    url: str
+    content: str
+    title: str = ""
+
+@dataclass
+class ProviderResult:
+    provider: str
+    prompt: str
+    response: str
+
+
+@dataclass
+class WorkflowExecutionContext:
+    execution_id: str
+    user_query: str
+    workflow_type: str = "research"
+    created_at: datetime = field(default_factory=datetime.utcnow)
+    current_state: ResearchState = ResearchState.INITIAL_SEARCH
+    state_history: list[ResearchState] = field(default_factory=list)
+    search_results: list[SearchResult] = field(default_factory=list)
+    selected_urls: list[str] = field(default_factory=list)
+    extracted_documents: list[ExtractionResult] = field(default_factory=list)
+    llm_outputs: list[str] = field(default_factory=list)
+    tool_outputs: list[str] = field(default_factory=list)
+    final_answer: str = ""
+    errors: list[str] = field(default_factory=list)
+    metrics: dict[str, Any] = field(default_factory=dict)
+    checkpoints: dict[str, Any] = field(default_factory=dict)
+
+
+--- workflow_executor.py (refactored) ------------------------------------------
+
+from __future__ import annotations
+import logging
+import uuid
+from datetime import datetime
+from .workflow_states import ResearchState, ResearchTransitions
+from .workflow_context import WorkflowExecutionContext, SearchResult, ExtractionResult
+from .result_ranker import ResultRanker
+
+logger = logging.getLogger(__name__)
+
+
+class ResearchWorkflow:
+    """Deterministic research workflow — LLM only inside ANALYSIS/SYNTHESIS."""
+
+    MAX_STATES = 6
+
+    def __init__(self, browser_mgr: Any, model_name: str | None = None):
+        self.browser_mgr = browser_mgr
+        self.model_name = model_name
+        self.transitions = ResearchTransitions()
+        self.ranker = ResultRanker()
+
+    async def execute(
+        self,
+        user_query: str,
+        progress_callback: Callable | None = None,
+    ) -> str:
+        ctx = WorkflowExecutionContext(
+            execution_id=str(uuid.uuid4())[:8],
+            user_query=user_query,
+        )
+
+        while ctx.current_state not in (ResearchState.FINAL_RESPONSE, ResearchState.FAILED):
+            state = ctx.current_state
+            ctx.state_history.append(state)
+            logger.info("Workflow %s — entering state %s", ctx.execution_id, state.name)
+
+            # progress callback
+            if progress_callback:
+                emoji = self._state_emoji(state)
+                await progress_callback(emoji, state.name.lower().replace("_", " "))
+
+            # dispatch
+            handler = {
+                ResearchState.INITIAL_SEARCH: self._handle_search,
+                ResearchState.URL_SELECTION:  self._handle_url_selection,
+                ResearchState.EXTRACTION:     self._handle_extraction,
+                ResearchState.ANALYSIS:       self._handle_analysis,
+                ResearchState.SYNTHESIS:      self._handle_synthesis,
+            }.get(state)
+            if not handler:
+                ctx.errors.append(f"No handler for {state}")
+                ctx.current_state = ResearchState.FAILED
+                continue
+
+            success = await handler(ctx)
+            # checkpoint
+            ctx.checkpoints[state.name] = {
+                "timestamp": datetime.utcnow().isoformat(),
+                "success": success,
+            }
+            # transition
+            if success:
+                next_state = self._next_state(state)
+            else:
+                next_state = ResearchState.FAILED
+
+            if not self.transitions.can_transition(state, next_state):
+                logger.error("Invalid transition %s → %s", state.name, next_state.name)
+                ctx.current_state = ResearchState.FAILED
+            else:
+                ctx.current_state = next_state
+
+        return ctx.final_answer or "I was unable to complete the research."
+
+    # ── State handlers ──────────────────────────────────────────────────
+
+    async def _handle_search(self, ctx: WorkflowExecutionContext) -> bool:
+        from .search_providers import web_search
+        config = self.browser_mgr.config
+        results = await web_search(ctx.user_query, config, max_results=8)
+        if not results:
+            return False
+        # store structured result
+        ctx.search_results.append(SearchResult(
+            query=ctx.user_query,
+            urls=[r.url for r in results],
+            snippets=[r.snippet for r in results],
+            source="duckduckgo",
+        ))
+        ctx.tool_outputs.append(f"Found {len(results)} results")
+        return True
+
+    async def _handle_url_selection(self, ctx: WorkflowExecutionContext) -> bool:
+        # ResultRanker scores all URLs, returns top 3
+        if not ctx.search_results:
+            return False
+        last_search = ctx.search_results[-1]
+        scored = self.ranker.score(last_search.urls, last_search.snippets, ctx.user_query)
+        ctx.selected_urls = [url for url, score in scored[:3]]
+        return bool(ctx.selected_urls)
+
+    async def _handle_extraction(self, ctx: WorkflowExecutionContext) -> bool:
+        from .extract import extract_url
+        config = self.browser_mgr.config
+        max_chars = getattr(config, "agent_extract_max_chars", 5000)
+        for url in ctx.selected_urls:
+            content = await extract_url(url, max_chars=max_chars)
+            ctx.extracted_documents.append(ExtractionResult(url=url, content=content))
+        return bool(ctx.extracted_documents)
+
+    async def _handle_analysis(self, ctx: WorkflowExecutionContext) -> bool:
+        # LLM reads extracted docs and analyzes
+        combined = "\n\n".join(
+            f"--- {doc.title or doc.url} ---\n{doc.content[:2000]}"
+            for doc in ctx.extracted_documents
+        )
+        prompt = (
+            f"User query: {ctx.user_query}\n\n"
+            f"Extracted content:\n{combined}\n\n"
+            "Analyze the key findings relevant to the user's question."
+        )
+        provider = "gemini" if "gemini" in ctx.user_query.lower() else "auto"
+        result = await self._call_llm(provider, prompt)
+        if result:
+            ctx.llm_outputs.append(result)
+            return True
+        return False
+
+    async def _handle_synthesis(self, ctx: WorkflowExecutionContext) -> bool:
+        # LLM writes final answer in user's language
+        analysis = ctx.llm_outputs[-1] if ctx.llm_outputs else ""
+        prompt = (
+            f"User query: {ctx.user_query}\n\n"
+            f"Analysis:\n{analysis}\n\n"
+            "Write a complete, natural answer in the user's language. "
+            "Do not list the steps — just answer."
+        )
+        result = await self._call_llm("auto", prompt)
+        if result:
+            ctx.final_answer = result
+            return True
+        return False
+
+    async def _call_llm(self, provider: str, prompt: str) -> str | None:
+        try:
+            result = await self.browser_mgr.query(provider, prompt)
+            if result.success:
+                return result.response
+        except Exception as e:
+            logger.warning("LLM call failed: %s", e)
+        return None
+
+    # ── Helpers ─────────────────────────────────────────────────────────
+
+    def _next_state(self, current: ResearchState) -> ResearchState:
+        """Linear progression through the workflow."""
+        order = [
+            ResearchState.INITIAL_SEARCH,
+            ResearchState.URL_SELECTION,
+            ResearchState.EXTRACTION,
+            ResearchState.ANALYSIS,
+            ResearchState.SYNTHESIS,
+            ResearchState.FINAL_RESPONSE,
+        ]
+        try:
+            idx = order.index(current)
+            return order[idx + 1] if idx + 1 < len(order) else ResearchState.FINAL_RESPONSE
+        except ValueError:
+            return ResearchState.FAILED
+
+    def _state_emoji(self, state: ResearchState) -> str:
+        return {
+            ResearchState.INITIAL_SEARCH: "\U0001f50d",
+            ResearchState.URL_SELECTION:  "\U0001f4cb",
+            ResearchState.EXTRACTION:     "\U0001f4c4",
+            ResearchState.ANALYSIS:       "\U0001f916",
+            ResearchState.SYNTHESIS:      "\u270d\ufe0f",
+            ResearchState.FINAL_RESPONSE: "\u2705",
+        }.get(state, "\u2753")
+
+
+--- result_ranker.py ----------------------------------------------------------
+
+class ResultRanker:
+    def score(self, urls: list[str], snippets: list[str], query: str) -> list[tuple[str, float]]:
+        scored = []
+        for url, snippet in zip(urls, snippets):
+            s = 0.0
+            # domain authority heuristic
+            if any(d in url.lower() for d in ["reuters", "bloomberg", "wsj", "nytimes"]):
+                s += 3.0
+            elif any(d in url.lower() for d in [".edu", ".gov"]):
+                s += 2.0
+            # relevance: query word overlap
+            query_words = set(query.lower().split())
+            snippet_words = set((snippet or "").lower().split())
+            overlap = len(query_words & snippet_words)
+            s += overlap * 0.5
+            # content length heuristic (longer snippets = more content)
+            s += len(snippet or "") * 0.01
+            scored.append((url, s))
+        scored.sort(key=lambda x: x[1], reverse=True)
+        return scored
+
+
+--- workflow_events.py ---------------------------------------------------------
+
+import json
+import logging
+from datetime import datetime
+from pathlib import Path
+
+WORKFLOW_LOG = "workflow_events.jsonl"
+
+
+def log_event(event: str, execution_id: str, state: str, **kwargs):
+    entry = {
+        "timestamp": datetime.utcnow().isoformat(),
+        "event": event,
+        "execution_id": execution_id,
+        "state": state,
+        **kwargs,
+    }
+    try:
+        path = Path("logs") / WORKFLOW_LOG
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
+
+
+--- main.py (routing, minimal change) -----------------------------------------
+
+# Instead of:
+#   wf_executor = WorkflowExecutor(browser_mgr, model_name=MODEL_NAME)
+#   result = await wf_executor.execute(prompt, progress_callback=on_progress)
+
+# Now:
+#   wf = ResearchWorkflow(browser_mgr, model_name=MODEL_NAME)
+#   result = await wf.execute(prompt, progress_callback=on_progress)
+
+# WorkflowSelector:
+#   selector = {
+#       "research": ResearchWorkflow,
+#       "comparison": ComparisonWorkflow,
+#       "extraction": ExtractionWorkflow,
+#   }
+#   workflow_class = selector.get(workflow_type, ResearchWorkflow)
+#   wf = workflow_class(browser_mgr, model_name=MODEL_NAME)
+#   result = await wf.execute(prompt, progress_callback=on_progress)
+
+================================================================================

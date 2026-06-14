@@ -28,20 +28,91 @@ CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY")
 CEREBRAS_MODEL = os.getenv("CEREBRAS_MODEL", "llama-3.3-70b")
 CEREBRAS_URL = f"{os.getenv('CEREBRAS_BASE_URL', 'https://api.cerebras.ai/v1')}/chat/completions"
 
-# Apply persistent cache overrides
-CONFIG_CACHE_FILE = Path(".active_model.json")
-if CONFIG_CACHE_FILE.exists():
-    try:
-        active_cfg = json.loads(CONFIG_CACHE_FILE.read_text(encoding="utf-8"))
-        CEREBRAS_MODEL = active_cfg.get("model", CEREBRAS_MODEL)
-        base_url = active_cfg.get("base_url")
-        if base_url:
-            CEREBRAS_URL = base_url.rstrip("/") + "/chat/completions"
-        key_env = active_cfg.get("api_key_env_name")
-        if key_env:
-            CEREBRAS_API_KEY = os.getenv(key_env, CEREBRAS_API_KEY)
-    except Exception:
-        pass
+_CONFIG_CACHE = {
+    "active_mtime": -1.0,
+    "bot_config_mtime": -1.0,
+    "resolved": None
+}
+
+# Apply persistent cache overrides (merges .active_model.json and bot_config.json)
+def resolve_openclaw_config() -> dict:
+    global _CONFIG_CACHE
+    
+    script_dir = Path(__file__).resolve().parent
+    active_cache = script_dir / ".active_model.json"
+    bot_config_path = script_dir.parent / "bot_config.json"
+    
+    active_mtime = active_cache.stat().st_mtime if active_cache.exists() else 0.0
+    bot_config_mtime = bot_config_path.stat().st_mtime if bot_config_path.exists() else 0.0
+    
+    # If mtimes are unchanged and we have cached resolved dict, return it
+    if (active_mtime == _CONFIG_CACHE["active_mtime"] and 
+        bot_config_mtime == _CONFIG_CACHE["bot_config_mtime"] and 
+        _CONFIG_CACHE["resolved"] is not None):
+        return _CONFIG_CACHE["resolved"]
+
+    api_key = os.getenv("CEREBRAS_API_KEY")
+    model = os.getenv("CEREBRAS_MODEL", "llama-3.3-70b")
+    base_url = os.getenv("CEREBRAS_BASE_URL", "https://api.cerebras.ai/v1")
+    
+    # 1. If active_model is newer (or bot_config doesn't exist)
+    if active_mtime > 0.0 and active_mtime >= bot_config_mtime:
+        try:
+            cfg = json.loads(active_cache.read_text(encoding="utf-8"))
+            model = cfg.get("model", model)
+            b_url = cfg.get("base_url")
+            if b_url:
+                base_url = b_url
+            key_env = cfg.get("api_key_env_name")
+            if key_env and os.getenv(key_env):
+                api_key = os.getenv(key_env)
+        except Exception:
+            pass
+            
+    # 2. If bot_config.json is newer (or active_model doesn't exist)
+    elif bot_config_mtime > 0.0:
+        try:
+            cfg = json.loads(bot_config_path.read_text(encoding="utf-8"))
+            openclaw_cfg = cfg.get("bots", {}).get("openclaw", {})
+            if openclaw_cfg:
+                provider = openclaw_cfg.get("provider")
+                web_model = openclaw_cfg.get("model")
+                web_url = openclaw_cfg.get("baseUrl")
+                web_key = openclaw_cfg.get("apiKey")
+                
+                # Apply provider defaults first if preset
+                if provider:
+                    if provider == "cerebras":
+                        base_url = "https://api.cerebras.ai/v1"
+                        api_key = os.getenv("CEREBRAS_API_KEY", api_key)
+                    elif provider == "openrouter":
+                        base_url = "https://openrouter.ai/api/v1"
+                        api_key = os.getenv("OPENROUTER_API_KEY", api_key)
+                
+                if web_model:
+                    model = web_model
+                if web_url:
+                    base_url = web_url
+                if web_key:
+                    api_key = web_key
+        except Exception:
+            pass
+            
+    resolved = {
+        "model": model,
+        "api_key": api_key,
+        "endpoint": base_url.rstrip("/") + "/chat/completions"
+    }
+    
+    _CONFIG_CACHE["active_mtime"] = active_mtime
+    _CONFIG_CACHE["bot_config_mtime"] = bot_config_mtime
+    _CONFIG_CACHE["resolved"] = resolved
+    return resolved
+
+config = resolve_openclaw_config()
+CEREBRAS_MODEL = config["model"]
+CEREBRAS_URL = config["endpoint"]
+CEREBRAS_API_KEY = config["api_key"]
 
 IM_MINKOOK_ID = 1497085263288074350
 HERMES_HOME = Path(os.getenv("HERMES_HOME", r"D:\LapSlop brotherhood\Programs\Assistant\HermesAI\.hermes"))
@@ -133,24 +204,29 @@ def inject_context(user_msg, is_first=False):
 
 # ── Cerebras API call ───────────────────────────────────────────────
 async def call_cerebras(system_prompt, user_msg, retries=3):
+    config = resolve_openclaw_config()
+    model_id = config["model"]
+    api_key = config["api_key"]
+    endpoint = config["endpoint"]
+
     messages = [{"role": "system", "content": system_prompt}]
     for h in session_history[-MAX_HISTORY:]:
         messages.append(h)
     messages.append({"role": "user", "content": user_msg})
 
     payload = json.dumps({
-        "model": CEREBRAS_MODEL,
+        "model": model_id,
         "messages": messages,
         "temperature": 0.7,
         "max_tokens": 2048,
     }).encode("utf-8")
 
     req = urllib.request.Request(
-        CEREBRAS_URL,
+        endpoint,
         data=payload,
         headers={
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {CEREBRAS_API_KEY}",
+            "Authorization": f"Bearer {api_key}",
             "User-Agent": "OpenClawBot/1.0",
         },
         method="POST",
@@ -779,11 +855,11 @@ class ModelSwitchView(discord.ui.View):
 
 @client.tree.command(name="openclaw-model", description="Switch between pre-configured OpenClaw model presets")
 async def model_cmd(interaction: discord.Interaction):
-    global CEREBRAS_MODEL, CEREBRAS_URL
+    config = resolve_openclaw_config()
     current_status = (
         f"💡 **Current OpenClaw Configuration:**\n"
-        f"• Active Model: `{CEREBRAS_MODEL}`\n"
-        f"• API Endpoint: `{CEREBRAS_URL}`\n\n"
+        f"• Active Model: `{config['model']}`\n"
+        f"• API Endpoint: `{config['endpoint']}`\n\n"
         f"Choose a working model preset from the dropdown to switch dynamically:"
     )
     view = ModelSwitchView()
@@ -1168,12 +1244,13 @@ async def slash_web_status(interaction: discord.Interaction):
 
 @client.tree.command(name="status", description="OpenClaw health and session info")
 async def status_cmd(interaction: discord.Interaction):
+    config = resolve_openclaw_config()
     uptime = time.time() - start_time
     h, r = divmod(int(uptime), 3600)
     m, s = divmod(r, 60)
     await interaction.response.send_message(
         f"**OpenClaw Status**\n"
-        f"Model: {CEREBRAS_MODEL}\n"
+        f"Model: {config['model']}\n"
         f"Uptime: {h}h {m}m {s}s\n"
         f"History turns: {len(session_history)}"
     )

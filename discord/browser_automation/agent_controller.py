@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import hashlib
 import json
 import logging
 import os
 import re
+import sqlite3
 import time
 import urllib.request
 import urllib.error
@@ -19,6 +21,36 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Pain-point telemetry (Task 8 investigation).
+#
+# Before deciding whether a local triage model is worth it, we measure where
+# the web_do loop actually spends wall-clock and how many steps pay the remote
+# LLM cost vs the fast deterministic path. Writes one JSONL line per step and
+# one summary line per run to AGENT_TELEMETRY_FILE. Disabled by default (env
+# AGENT_TELEMETRY=1 turns it on) and wrapped so it can NEVER affect the agent.
+# ---------------------------------------------------------------------------
+AGENT_TELEMETRY_ENABLED = os.environ.get("AGENT_TELEMETRY", "") not in ("", "0", "false", "False")
+AGENT_TELEMETRY_FILE = Path(
+    os.environ.get(
+        "AGENT_TELEMETRY_FILE",
+        str(Path(__file__).resolve().parent / "downloads" / "agent_telemetry.jsonl"),
+    )
+)
+
+
+def _telemetry_emit(record: dict) -> None:
+    """Append one JSON record. Best-effort; swallows all errors."""
+    if not AGENT_TELEMETRY_ENABLED:
+        return
+    try:
+        AGENT_TELEMETRY_FILE.parent.mkdir(parents=True, exist_ok=True)
+        with open(AGENT_TELEMETRY_FILE, "a", encoding="utf-8") as f:
+            f.write(json.dumps(record, default=str) + "\n")
+    except Exception:
+        pass
 
 
 async def _async_urlopen(req: urllib.request.Request, timeout: int = 5) -> object:
@@ -153,6 +185,161 @@ def save_experience(path: Path, domain: str, outcome: str, block_type: str | Non
         path.write_text(json.dumps(data, indent=2), encoding="utf-8")
     except Exception as e:
         logger.warning("Failed to save experience notes: %s", e)
+
+# ── Persistent SQLite task memory (Task 6) ─────────────────────────────
+# Site-specific learning: every /web-do run records (domain, query, plan,
+# outcome, duration). At the start of a new run we pull the most similar past
+# *successful* plans for the same domain and inject them as few-shot examples,
+# so the agent gets better at sites it has seen before.
+#
+# Path precedence: HERMES_MEMORY_DB env → <HERMES_HOME>/memory.db (if HERMES_HOME
+# set) → the blueprint default C:\Users\admin\.hermes\memory.db. sqlite3 is a
+# blocking C-extension, so every DB call below is invoked via asyncio.to_thread
+# from the async web_do loop to keep the event loop responsive. Connections are
+# opened per-call (never shared across threads — sqlite3 objects are thread-
+# affine) with a busy_timeout so concurrent web_do runs don't error on a lock.
+
+def _memory_db_path() -> Path:
+    # Precedence: explicit HERMES_MEMORY_DB → <HERMES_HOME>/memory.db → the
+    # stack's real Hermes home (where kanban.db / state.db already live). The
+    # bot processes don't reliably export HERMES_HOME, so the literal fallback
+    # must point at the actual stack location, NOT C:\Users\admin\.hermes
+    # (which the rest of the Hermes tooling never uses).
+    env = os.environ.get("HERMES_MEMORY_DB")
+    if env:
+        return Path(env)
+    home = os.environ.get("HERMES_HOME")
+    if home:
+        return Path(home) / "memory.db"
+    return Path(r"D:\LapSlop brotherhood\Programs\Assistant\HermesAI\.hermes") / "memory.db"
+
+
+# Cap the injected few-shot block so a domain with many long historical plans
+# can't blow the prompt budget.
+_MEMORY_FEWSHOT_MAX_CHARS = 4000
+
+
+def _memory_connect(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), timeout=5.0)
+    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tasks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            domain TEXT,
+            query TEXT,
+            plan TEXT,
+            outcome TEXT,
+            duration REAL,
+            timestamp REAL
+        )
+        """
+    )
+    # Domain is the hot lookup key for few-shot retrieval.
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_tasks_domain ON tasks(domain, outcome)")
+    return conn
+
+
+def _record_task_run_sync(domain: str, query: str, plan_steps: list,
+                          outcome: str, duration: float, ts: float) -> None:
+    """Blocking insert. Call via asyncio.to_thread from the agent loop."""
+    db_path = _memory_db_path()
+    try:
+        conn = _memory_connect(db_path)
+        try:
+            conn.execute(
+                "INSERT INTO tasks (domain, query, plan, outcome, duration, timestamp) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (domain or "", query or "", json.dumps(plan_steps or []),
+                 outcome or "", float(duration), float(ts)),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.warning("Failed to record task run to memory.db: %s", e)
+
+
+def _fetch_similar_plans_sync(domain: str, objective: str, top_n: int = 3) -> list:
+    """Blocking read. Returns up to top_n (query, plan_steps) for the most
+    similar past *successful* runs in this domain. Empty list on any problem."""
+    if not domain:
+        return []
+    db_path = _memory_db_path()
+    if not db_path.exists():
+        return []
+    try:
+        conn = _memory_connect(db_path)
+        try:
+            rows = conn.execute(
+                "SELECT query, plan FROM tasks WHERE domain = ? AND outcome = 'success' "
+                "ORDER BY timestamp DESC LIMIT 200",
+                (domain,),
+            ).fetchall()
+        finally:
+            conn.close()
+    except Exception as e:
+        logger.warning("Failed to read memory.db: %s", e)
+        return []
+
+    # Dedupe by query text, keeping the most recent (rows already DESC by ts).
+    seen: set[str] = set()
+    unique = []
+    for query, plan_json in rows:
+        q = (query or "").strip()
+        if not q or q in seen:
+            continue
+        seen.add(q)
+        try:
+            plan = json.loads(plan_json) if plan_json else []
+        except Exception:
+            plan = []
+        if plan:
+            unique.append((q, plan))
+
+    if not unique:
+        return []
+
+    obj = (objective or "").lower()
+    ranked = sorted(
+        unique,
+        key=lambda qp: difflib.SequenceMatcher(None, obj, qp[0].lower()).ratio(),
+        reverse=True,
+    )
+    return ranked[:top_n]
+
+
+def _format_fewshot_block(similar: list) -> str:
+    """Render retrieved plans into a prompt block, bounded by the char cap."""
+    if not similar:
+        return ""
+    lines = ["\n\nHere are successful plans executed in the past for this domain:"]
+    for query, plan in similar:
+        lines.append(f"Query: {query}")
+        lines.append("Plan:")
+        for step in plan:
+            lines.append(f"- {step}")
+        lines.append("")
+    block = "\n".join(lines)
+    if len(block) > _MEMORY_FEWSHOT_MAX_CHARS:
+        block = block[:_MEMORY_FEWSHOT_MAX_CHARS] + "\n…(truncated)"
+    return block
+
+
+async def record_task_run(domain: str, query: str, plan_steps: list,
+                          outcome: str, duration: float) -> None:
+    """Async wrapper: persist a completed run without blocking the event loop."""
+    await asyncio.to_thread(
+        _record_task_run_sync, domain, query, plan_steps, outcome, duration, time.time()
+    )
+
+
+async def fetch_memory_fewshot(domain: str, objective: str) -> str:
+    """Async wrapper: build the few-shot block from past successful plans."""
+    similar = await asyncio.to_thread(_fetch_similar_plans_sync, domain, objective)
+    return _format_fewshot_block(similar)
+
 
 # ── Checkpoint helpers ────────────────────────────────────────────────
 
@@ -690,11 +877,52 @@ async def call_llm(
     combined = messages[0]["content"] + "\n\n---\n\n" + messages[1]["content"]
     raw = None
 
-    # ── PATH C: OpenCode server (PRIMARY) ─────────────────────────────
-    # Uses the same pattern as main.py _process_prompt: create session via
-    # REST, dispatch via opencode.exe run subprocess, then poll REST for response.
+    # Telemetry timers (Task 8): measure where call_llm's wall-time goes.
+    _t_call_start = time.time()
+    _t_subproc = None   # seconds spent in session-create + subprocess run
+    _t_poll = None      # seconds spent polling for the response
+    _t_inference = None # seconds for the inline HTTP-direct round-trip (C0)
+    _llm_path = None    # which path produced the answer (C0/C/A/B)
+    _prompt_chars = len(combined)
+
+    # ── PATH C0: OpenCode HTTP-direct (FAST PRIMARY) ──────────────────
+    # POST /session/{id}/message returns the assistant text inline in ~3-5s with
+    # NO opencode.exe subprocess and NO >=2s poll loop — ~3-4x faster than the
+    # legacy subprocess path (measured: 12.5s/step -> ~4s/step). On a transient
+    # transport error we fall through to the subprocess path below; on a
+    # ProviderAuthError (dead provider / no key) we skip straight to A/B since
+    # the subprocess would fail identically.
     opencode_url = getattr(cfg, "agent_opencode_url", "http://localhost:4099")
+    _skip_subprocess = False
     try:
+        from .opencode_client import OpenCodeClient, ProviderAuthError, OpenCodeClientError
+        _client = OpenCodeClient.from_config(cfg, model_name)
+        raw = await _client.reason(messages[0]["content"], messages[1]["content"], timeout=45)
+        # HTTP-direct: no subprocess, no poll loop. The whole call IS one inline
+        # POST round-trip (model inference), so attribute it to inference, not
+        # the legacy subproc/poll buckets (which are 0 on this path).
+        _t_subproc = 0.0
+        _t_poll = 0.0
+        _t_inference = time.time() - _t_call_start
+        _llm_path = "C0"
+    except ProviderAuthError as e:
+        logger.warning("OpenCode HTTP-direct provider failure (%s) — skipping to fallback LLM.", e)
+        raw = None
+        _skip_subprocess = True  # subprocess uses the same provider; don't retry it
+    except OpenCodeClientError as e:
+        logger.info("OpenCode HTTP-direct unavailable (%s) — trying subprocess path.", e)
+        raw = None
+    except Exception as e:
+        logger.info("OpenCode HTTP-direct error (%s) — trying subprocess path.", e)
+        raw = None
+
+    # ── PATH C: OpenCode subprocess (FALLBACK) ────────────────────────
+    # Legacy path: create session via REST, dispatch via opencode.exe run
+    # subprocess, then poll REST. Slow (~8.4s spawn overhead) — only used if the
+    # fast HTTP-direct path above didn't produce an answer.
+    _try_subprocess = raw is None and not _skip_subprocess
+    if _try_subprocess:
+      try:
         active_model = model_name or getattr(cfg, "agent_opencode_model", "") or "opencode/big-pickle"
         server_pass = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
         opencode_exe = os.environ.get(
@@ -738,6 +966,7 @@ async def call_llm(
         proc = await _asyncio.create_subprocess_exec(
             *proc_args,
             env=env,
+            stdin=_asyncio.subprocess.DEVNULL,  # else opencode.exe blocks on a TTY/stdin
             stdout=_asyncio.subprocess.PIPE,
             stderr=_asyncio.subprocess.PIPE,
         )
@@ -783,6 +1012,9 @@ async def call_llm(
             err_text = stderr.decode("utf-8", errors="replace").strip()[:200] if stderr else ""
             raise RuntimeError(f"OpenCode subprocess exited {proc.returncode}: {err_text}")
 
+        _t_subproc = time.time() - _t_call_start   # session-create + subprocess
+        _t_poll_start = time.time()
+
         # Step C3: Poll GET /session/{id}/message for response
         get_req = urllib.request.Request(
             f"{opencode_url}/session/{session_id}/message",
@@ -815,12 +1047,14 @@ async def call_llm(
                         finished = True
             if last_text and finished:
                 raw = last_text
+                _t_poll = time.time() - _t_poll_start
+                _llm_path = "C"
                 logger.debug("OpenCode agent decision received after %ds", poll_attempt * AGENT_POLL_INTERVAL)
                 break
             if poll_attempt == MAX_AGENT_POLLS:
                 raise RuntimeError(f"OpenCode polling timed out after {MAX_AGENT_POLLS * AGENT_POLL_INTERVAL}s")
-    except Exception as path_c_err:
-        logger.warning("Path C (OpenCode) failed: %s. Trying Path A.", path_c_err)
+      except Exception as path_c_err:
+        logger.warning("Path C (OpenCode subprocess) failed: %s. Trying Path A.", path_c_err)
         raw = None
 
     # ── PATH A: Direct API key ────────────────────────────────────────
@@ -861,6 +1095,19 @@ async def call_llm(
                 "result": f"LLM call failed: {e}", "confidence": "low"}}
 
     # ── Parse response ────────────────────────────────────────────────
+    if _llm_path is None and raw is not None:
+        _llm_path = "A_or_B"  # answered by a fallback path, not OpenCode
+    _telemetry_emit({
+        "kind": "llm_call",
+        "ts": _t_call_start,
+        "total_s": round(time.time() - _t_call_start, 3),
+        "subproc_s": round(_t_subproc, 3) if _t_subproc is not None else None,
+        "poll_s": round(_t_poll, 3) if _t_poll is not None else None,
+        "inference_s": round(_t_inference, 3) if _t_inference is not None else None,
+        "path": _llm_path,
+        "prompt_chars": _prompt_chars,
+        "ok": raw is not None,
+    })
     return _parse_llm_response(raw or "")
 
 # ── Tool handler functions ────────────────────────────────────────────
@@ -1517,6 +1764,26 @@ async def web_do(
         )
         logger.info("Notebook domain match found, prepending context")
 
+    # Task 6: inject the most similar past *successful* plans for this domain as
+    # few-shot examples (from the persistent SQLite memory). Derive a domain for
+    # lookup from the objective URL, else the current page's netloc; if neither
+    # yields a domain this is a cheap no-op.
+    fewshot_domain = domain
+    if not fewshot_domain:
+        try:
+            import urllib.parse as _up
+            fewshot_domain = _up.urlparse(page.url).netloc.replace("www.", "")
+        except Exception:
+            fewshot_domain = ""
+    try:
+        memory_fewshot = await fetch_memory_fewshot(fewshot_domain, objective)
+        if memory_fewshot:
+            notebook_context += memory_fewshot
+            logger.info("Injected %d past plan(s) from memory.db for domain '%s'",
+                        memory_fewshot.count("Query:"), fewshot_domain)
+    except Exception as e:
+        logger.warning("memory.db few-shot retrieval failed: %s", e)
+
     trace_entries = []
     agent_ctx = AgentContext(
         page=page,
@@ -1534,6 +1801,39 @@ async def web_do(
     )
     current_url = page.url
     outcome = "failed"
+
+    # Task 6: record this run into the persistent SQLite memory at each exit.
+    # Local closure (blueprint's record_task_run(outcome)); reads the current
+    # `domain`/`plan_steps` at call time (both can evolve during the run) and
+    # captures objective/start_time. Delegates to the async module wrapper so
+    # the blocking sqlite3 insert runs off the event loop.
+    async def _persist_run(run_outcome: str) -> None:
+        try:
+            await record_task_run(
+                domain or current_url, objective, plan_steps,
+                run_outcome, time.time() - start_time,
+            )
+        except Exception as e:
+            logger.warning("record_task_run failed: %s", e)
+        # Task 8 telemetry: one run-summary line. Captures how much of the run
+        # was fast/deterministic vs paid the remote-LLM cost, and the split of
+        # wall-time between LLM reasoning and everything else (page I/O, sleeps).
+        _telemetry_emit({
+            "kind": "run",
+            "ts": start_time,
+            "outcome": run_outcome,
+            "objective": objective[:120],
+            "domain": domain or "",
+            "total_s": round(time.time() - start_time, 2),
+            "steps": _tel["steps"],
+            "det_steps": _tel["det_steps"],
+            "llm_steps": _tel["llm_steps"],
+            "llm_total_s": round(_tel["llm_total_s"], 2),
+            "llm_pct_of_wall": (round(100 * _tel["llm_total_s"] / max(time.time() - start_time, 0.001), 1)),
+        })
+
+    # Task 8 telemetry accumulators (per run).
+    _tel = {"steps": 0, "det_steps": 0, "llm_steps": 0, "llm_total_s": 0.0}
 
     # --- Loop detection & backtracking state (Task 5) -----------------------
     # We recover from navigation loops / off-topic drift by backtracking BEFORE
@@ -1576,6 +1876,7 @@ async def web_do(
             outcome = "failed"
             save_trace(traces_dir, trace_entries, objective, outcome)
             save_experience(experience_path, domain or current_url, outcome, "time_budget")
+            await _persist_run(outcome)
             return build_failure_report(what_succeeded, failure_msg, current_url)
 
         if cancel_token and cancel_token.is_set():
@@ -1584,6 +1885,7 @@ async def web_do(
             outcome = "cancelled"
             save_trace(traces_dir, trace_entries, objective, outcome)
             save_experience(experience_path, domain or current_url, outcome, None)
+            await _persist_run(outcome)
             return f"Task cancelled by operator at step {step-1}.\nLast URL: {current_url}"
 
         block = await detect_block(page)
@@ -1598,6 +1900,7 @@ async def web_do(
             outcome = "blocked"
             save_trace(traces_dir, trace_entries, objective, outcome)
             save_experience(experience_path, domain or current_url, outcome, block)
+            await _persist_run(outcome)
             report = build_failure_report(what_succeeded, block, page.url)
             if screenshot_path:
                 report += f"\n\n\U0001f4f8 Screenshot: `{screenshot_path}`"
@@ -1709,6 +2012,7 @@ async def web_do(
             outcome = "failed"
             save_trace(traces_dir, trace_entries, objective, outcome)
             save_experience(experience_path, domain, outcome, "stuck_loop")
+            await _persist_run(outcome)
             return build_failure_report(what_succeeded, failure_msg, current_url)
         seen_states.append(state_sig)
         # Record this step's no-progress signature for the NEXT step's detector.
@@ -1751,6 +2055,11 @@ async def web_do(
                     if tool not in ("step_complete",):
                         plan_step_idx += 1
 
+        # Task 8 telemetry: count this step and which path decided it.
+        _tel["steps"] += 1
+        if det_executed:
+            _tel["det_steps"] += 1
+
         if not det_executed:
             # --- Standard LLM decision path ---
             # Task 5: prepend any loop-recovery warning to the notebook context
@@ -1763,7 +2072,19 @@ async def web_do(
                 step, max_steps, plan_steps, plan_step_idx, current_site_notes,
                 extra_context=effective_extra_context,
             )
+            _t_llm = time.time()
             action = await call_llm(messages, browser_mgr, cancel_token, model_name=model_name)
+            _tel["llm_steps"] += 1
+            _tel["llm_total_s"] += time.time() - _t_llm
+            _telemetry_emit({
+                "kind": "step",
+                "ts": _t_llm,
+                "step": step,
+                "url": current_url[:120],
+                "ax_chars": len(ax or ""),
+                "llm_s": round(time.time() - _t_llm, 3),
+                "plan_step_idx": plan_step_idx,
+            })
 
         tool = action.get("tool", "unknown")
         params = action.get("params", {})
@@ -1774,6 +2095,7 @@ async def web_do(
             outcome = "cancelled"
             save_trace(traces_dir, trace_entries, objective, outcome)
             save_experience(experience_path, domain, outcome, None)
+            await _persist_run(outcome)
             return f"Task cancelled by operator at step {step}.\nLast URL: {current_url}"
 
         valid_tools = set(TOOLS.keys()) | {"skill"}
@@ -1822,6 +2144,7 @@ async def web_do(
             outcome = "success"
             save_trace(traces_dir, trace_entries, objective, outcome)
             save_experience(experience_path, domain, outcome, None)
+            await _persist_run(outcome)
             # Save result to notebook for future runs (keyed by domain)
             try:
                 good_urls = [s.split("|")[0] for s in seen_states if s.split("|")[0] not in
@@ -1906,6 +2229,7 @@ async def web_do(
             outcome = "cancelled"
             save_trace(traces_dir, trace_entries, objective, outcome)
             save_experience(experience_path, domain, outcome, None)
+            await _persist_run(outcome)
             return f"Task cancelled by operator at step {step}.\nLast URL: {current_url}"
         else:
             if tool == "navigate":
@@ -1943,6 +2267,7 @@ async def web_do(
     outcome = "failed"
     save_trace(traces_dir, trace_entries, objective, outcome)
     save_experience(experience_path, domain, outcome, None)
+    await _persist_run(outcome)
     clear_checkpoint(checkpoint_path)
     report = build_failure_report(what_succeeded, failure_msg, current_url)
     if screenshot_path:

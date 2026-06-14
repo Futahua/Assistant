@@ -24,6 +24,9 @@ class BrowserConfig:
     headless: bool = False
     """Run the browser without a visible window.  ``BROWSER_HEADLESS``"""
 
+    prewarm: bool = True
+    """Pre-initialize persistent browser contexts on startup.  ``BROWSER_PREWARM``"""
+
     slow_mo: int = 50
     """Milliseconds to wait between Playwright actions.  ``BROWSER_SLOW_MO``"""
 
@@ -198,6 +201,7 @@ class BrowserConfig:
 
         config = cls(
             headless=_bool("BROWSER_HEADLESS", cls.headless),
+            prewarm=_bool("BROWSER_PREWARM", cls.prewarm),
             slow_mo=_int("BROWSER_SLOW_MO", cls.slow_mo),
             default_timeout=_float("BROWSER_TIMEOUT", cls.default_timeout),
             typing_delay_min=_int("BROWSER_TYPE_DELAY_MIN", cls.typing_delay_min),

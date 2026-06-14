@@ -169,6 +169,16 @@ function Test-ServerHealthy {
     }
 }
 
+function Test-BridgeHealthy {
+    # The Bridge owns the Web UI on :5000. A LISTENING socket there is a
+    # definitive liveness signal that does NOT depend on Win32_Process
+    # CommandLine (which can read blank for detached processes, causing
+    # Test-BotRunning to falsely report 'crashed' and spawn duplicate bots —
+    # the exact failure that orphaned 8 workers). Returns $true if up.
+    param([int]$Port = 5000)
+    return (Test-PortListening -Port $Port -TimeoutMs 1500)
+}
+
 function Kill-PortProcess {
     param([int]$Port)
     $lines = netstat -ano | findstr ":$Port"
@@ -326,6 +336,10 @@ if ($Monitor) {
     while ($true) {
         Start-Sleep -Seconds 60
 
+        # Wrap each iteration so a transient CIM/WMI/port-probe error logs and
+        # continues rather than terminating the loop (which would drop us out of
+        # Monitor mode and leave the stack unwatched).
+        try {
         if ($Bot -eq 'All') {
             foreach ($key in 'Gateway', 'Bridge', 'OCServer', 'OpenClaw', 'ActionLayer', 'OCActionLayer') {
                 $b = $BotsConfig[$key]
@@ -338,6 +352,19 @@ if ($Monitor) {
                         if ($health -eq 'zombie') { Kill-PortProcess -Port 4099 }
                         Start-Bot $b.Name $b.CmdLine $b.WorkDir
                         Wait-PortReady -Port 4099 -MaxWaitSec 15
+                    }
+                } elseif ($key -eq 'Bridge') {
+                    # Port-based liveness (:5000) — CommandLine matching is
+                    # unreliable for detached procs and caused duplicate spawns.
+                    if (-not (Test-BridgeHealthy -Port 5000)) {
+                        $ts = Get-Date -Format 'HH:mm:ss'
+                        Write-Output "[$ts] $($b.Name) down (:5000 not listening) - restarting..."
+                        # Reap any half-dead worker still holding :5000/:5001 so
+                        # the fresh Bridge can bind cleanly (no duplicate stack).
+                        if (Test-PortListening -Port 5000 -TimeoutMs 800) { Kill-PortProcess -Port 5000 }
+                        if (Test-PortListening -Port 5001 -TimeoutMs 800) { Kill-PortProcess -Port 5001 }
+                        Stop-Bot $b.Name $b.Pattern
+                        Start-Bot $b.Name $b.CmdLine $b.WorkDir
                     }
                 } elseif (-not (Test-BotRunning $b.Pattern)) {
                     $ts = Get-Date -Format 'HH:mm:ss'
@@ -353,5 +380,14 @@ if ($Monitor) {
                 Start-Bot $b.Name $b.CmdLine $b.WorkDir
             }
         }
+        } catch {
+            $ts = Get-Date -Format 'HH:mm:ss'
+            Write-Output "[$ts] monitor iteration error (continuing): $($_.Exception.Message)"
+        }
     }
+    # Unreachable while healthy. If the loop ever exits, fail NON-ZERO so the
+    # task's RestartOnFailure relaunches us (a clean exit 0 would leave the
+    # watchdog silently dead).
+    Write-Output "Monitor loop exited unexpectedly - exiting non-zero for auto-restart"
+    exit 1
 }

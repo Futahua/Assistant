@@ -1602,7 +1602,7 @@
         const wsUrl = wsOverride || `${wsProto}//${wsHost}:5001`;
         updateStatus('connecting');
         socket = new WebSocket(wsUrl);
-        socket.onopen = () => { updateStatus('online'); reconnectDelay = 1000; if (reconnectTimeout) { clearTimeout(reconnectTimeout); reconnectTimeout = null; } };
+        socket.onopen = () => { updateStatus('online'); reconnectDelay = 1000; if (reconnectTimeout) { clearTimeout(reconnectTimeout); reconnectTimeout = null; } if (typeof fetchServicesStatus === 'function') fetchServicesStatus(); };
         socket.onmessage = (event) => { handleWebSocketMessage(JSON.parse(event.data)); };
         socket.onclose = (event) => {
             if (event.code === 4001) { window.location.href = '/login'; return; }
@@ -2307,8 +2307,19 @@
             modelLabel.className = 'bot-config-field-label';
             modelLabel.textContent = 'ACTIVE MODEL';
             const modelSelect = buildSelectFromCatalog(modelCatalog[botKey] || [], cfg.model || '', true);
+            
+            const modelInput = document.createElement('input');
+            modelInput.type = 'text';
+            modelInput.className = 'settings-input';
+            modelInput.placeholder = 'e.g. qwen2.5-coder or deepseek/deepseek-chat';
+            modelInput.value = cfg.model || '';
+            modelInput.style.display = 'none';
+
             modelRow.appendChild(modelLabel);
             modelRow.appendChild(modelSelect);
+            if (botKey === 'openclaw') {
+                modelRow.appendChild(modelInput);
+            }
             card.appendChild(modelRow);
 
             let providerSelect = null, apiKeyInput = null, baseUrlInput = null, clearKeyBox = null;
@@ -2363,11 +2374,19 @@
                 card.appendChild(urlRow);
             }
 
+            const actionsRow = document.createElement('div');
+            actionsRow.className = 'bot-config-actions';
+            actionsRow.style.display = 'flex';
+            actionsRow.style.gap = '8px';
+            actionsRow.style.marginTop = '12px';
+
             const saveBtn = document.createElement('button');
             saveBtn.className = 'zine-action-pill bot-config-save';
             saveBtn.textContent = 'SAVE CONFIG';
             saveBtn.addEventListener('click', () => {
-                const payload = { bot: botKey, model: modelSelect.value, displayName: nameInput.value.trim() };
+                const isCustom = botKey === 'openclaw' && providerSelect && providerSelect.value === 'custom';
+                const modelVal = isCustom ? modelInput.value.trim() : modelSelect.value;
+                const payload = { bot: botKey, model: modelVal, displayName: nameInput.value.trim() };
                 if (botKey === 'openclaw') {
                     payload.provider = providerSelect ? providerSelect.value : '';
                     payload.baseUrl = baseUrlInput ? baseUrlInput.value.trim() : '';
@@ -2389,11 +2408,104 @@
                     })
                     .catch(err => { showNotification(`Error: ${err.message}`); saveBtn.disabled = false; saveBtn.textContent = 'SAVE CONFIG'; });
             });
-            card.appendChild(saveBtn);
+            actionsRow.appendChild(saveBtn);
+
+            let testBtn = null;
+            let consoleBox = null;
+
+            if (botKey === 'openclaw') {
+                testBtn = document.createElement('button');
+                testBtn.type = 'button';
+                testBtn.className = 'zine-action-pill';
+                testBtn.style.backgroundColor = '#7b85b0'; // Periwinkle
+                testBtn.style.color = '#1a1a18';
+                testBtn.textContent = 'TEST CONNECTION';
+                
+                consoleBox = document.createElement('div');
+                consoleBox.className = 'zine-console-box';
+                consoleBox.style.marginTop = '10px';
+                consoleBox.style.padding = '8px';
+                consoleBox.style.fontFamily = 'var(--font-mono)';
+                consoleBox.style.fontSize = '10px';
+                consoleBox.style.border = '1px dashed var(--border-color, #1a1a18)';
+                consoleBox.style.backgroundColor = 'rgba(0,0,0,0.03)';
+                consoleBox.style.display = 'none';
+
+                testBtn.addEventListener('click', () => {
+                    const isCustom = providerSelect.value === 'custom';
+                    const payload = {
+                        bot: botKey,
+                        provider: providerSelect.value,
+                        model: isCustom ? modelInput.value.trim() : modelSelect.value,
+                        baseUrl: baseUrlInput ? baseUrlInput.value.trim() : '',
+                        apiKey: apiKeyInput ? apiKeyInput.value.trim() : ''
+                    };
+
+                    consoleBox.style.display = 'block';
+                    consoleBox.style.color = 'inherit';
+                    consoleBox.innerHTML = '<span style="opacity: 0.7;">Testing API connection...</span>';
+                    testBtn.disabled = true;
+                    testBtn.textContent = 'TESTING...';
+
+                    fetch('/api/botconfig/test', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify(payload)
+                    })
+                    .then(res => {
+                        if (res.status === 401) {
+                            window.location.href = '/login';
+                            throw new Error('Not authenticated');
+                        }
+                        return res.json();
+                    })
+                    .then(data => {
+                        testBtn.disabled = false;
+                        testBtn.textContent = 'TEST CONNECTION';
+                        if (data.ok) {
+                            consoleBox.style.color = 'var(--olive-green, #7a8c5e)';
+                            consoleBox.innerHTML = `<strong>✅ SUCCESS:</strong> ${escapeHtml(data.message)}`;
+                        } else {
+                            consoleBox.style.color = 'var(--accent-red, #c97b8a)';
+                            consoleBox.innerHTML = `<strong>❌ ERROR:</strong> ${escapeHtml(data.error)}`;
+                        }
+                    })
+                    .catch(err => {
+                        testBtn.disabled = false;
+                        testBtn.textContent = 'TEST CONNECTION';
+                        consoleBox.style.color = 'var(--accent-red, #c97b8a)';
+                        consoleBox.innerHTML = `<strong>❌ EXCEPTION:</strong> ${escapeHtml(err.message)}`;
+                    });
+                });
+
+                actionsRow.appendChild(testBtn);
+            }
+
+            card.appendChild(actionsRow);
+            if (consoleBox) {
+                card.appendChild(consoleBox);
+            }
 
             container.appendChild(card);
             // Upgrade this card's native selects into zine dropdowns.
             mountZineDropdowns(card);
+
+            // OpenClaw: toggle custom model text input visibility based on provider
+            if (botKey === 'openclaw' && providerSelect) {
+                const updateModelFieldVisibility = () => {
+                    const isCustom = providerSelect.value === 'custom';
+                    const modelSelectWrap = modelSelect.closest('.zine-dropdown') || modelSelect;
+                    if (isCustom) {
+                        modelSelectWrap.style.display = 'none';
+                        modelInput.style.display = 'block';
+                    } else {
+                        modelSelectWrap.style.display = 'block';
+                        modelInput.style.display = 'none';
+                    }
+                };
+                providerSelect.addEventListener('change', updateModelFieldVisibility);
+                updateModelFieldVisibility();
+            }
         });
     }
 
@@ -2405,6 +2517,55 @@
             })
             .then(data => { renderBotStatus(data); loadBusLog(); })
             .catch(err => console.error(err));
+    }
+
+    // ── Live capability registry (Task 7) ───────────────────────────────────
+    // Poll /api/services/status and paint the sidebar [SERVICES_STATUS] panel:
+    // olive-green dot = online, dusty-rose = offline; latency for OpenCode; a
+    // ◆/◇ accent marks providers whose browser session is authed/expired.
+    let servicesPollInterval = null;
+
+    function fetchServicesStatus() {
+        fetch('/api/services/status')
+            .then(res => {
+                if (res.status === 401) { window.location.href = '/login'; throw new Error('Not authenticated'); }
+                return res.json();
+            })
+            .then(renderServicesStatus)
+            .catch(err => console.debug('services status fetch failed:', err));
+    }
+
+    function renderServicesStatus(data) {
+        if (!data) return;
+        document.querySelectorAll('#services-status-list .service-row').forEach(row => {
+            const key = row.dataset.service;
+            const svc = data[key];
+            const dot = row.querySelector('.service-dot');
+            const meta = row.querySelector('.service-meta');
+            const online = !!(svc && svc.online);
+            if (dot) {
+                dot.classList.toggle('online', online);
+                // Keep the live "breathing" blink only on online services.
+                dot.classList.toggle('blinking', online);
+            }
+            // Auth accent (providers only; null = unknown/never-checked).
+            const authed = svc ? svc.authenticated : undefined;
+            row.classList.toggle('authed', authed === true);
+            row.classList.toggle('auth-expired', authed === false);
+            if (meta) {
+                if (!svc) { meta.textContent = ''; }
+                else if (typeof svc.latency_ms === 'number') { meta.textContent = svc.latency_ms < 1 ? '<1ms' : `${Math.round(svc.latency_ms)}ms`; }
+                else if (authed === true) { meta.textContent = 'AUTH'; }
+                else if (authed === false) { meta.textContent = 'EXPIRED'; }
+                else { meta.textContent = online ? 'UP' : 'DOWN'; }
+            }
+        });
+    }
+
+    function startServicesPolling() {
+        fetchServicesStatus();
+        if (servicesPollInterval) clearInterval(servicesPollInterval);
+        servicesPollInterval = setInterval(fetchServicesStatus, 10000);
     }
 
     function loadBusLog() {
@@ -2939,6 +3100,7 @@
         loadBotConfig(false).then(() => { refreshChatAvatars(); renderBotConfigEditor(); loadBotStatus(); });
         initArtCanvas();
         initBotNetworkControls();
+        startServicesPolling();
     }
 
     document.addEventListener('DOMContentLoaded', init);

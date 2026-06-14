@@ -70,6 +70,12 @@ DIRECT_PROVIDER_PRESETS = {
         "env_key": "OPENROUTER_API_KEY",
         "default_model": "meta-llama/llama-3.1-8b-instruct",
     },
+    "custom": {
+        "label": "Custom (OpenAI-compatible)",
+        "base_url": "",
+        "env_key": "CUSTOM_API_KEY",
+        "default_model": "",
+    },
 }
 
 
@@ -274,6 +280,7 @@ BOT_MODEL_CATALOG = {
 BOT_PROVIDER_CATALOG = [
     {"id": "cerebras", "label": "Cerebras (direct)"},
     {"id": "openrouter", "label": "OpenRouter (direct)"},
+    {"id": "custom", "label": "Custom API (OpenAI-compatible)"},
 ]
 
 # Default display name + monogram fallback used when the user hasn't customized.
@@ -1362,7 +1369,18 @@ class ServiceRegistry:
                 "authenticated": None,
             },
         }
-        for prov in ("gemini", "chatgpt", "claude"):
+        # Iterate the live adapter registry so newly-registered providers (e.g.
+        # deepseek) appear automatically; fall back to the core three if the
+        # manager isn't up yet.
+        providers = ("gemini", "chatgpt", "claude")
+        if browser_mgr is not None:
+            try:
+                live = list((getattr(browser_mgr, "adapters", {}) or {}).keys())
+                if live:
+                    providers = tuple(live)
+            except Exception:
+                pass
+        for prov in providers:
             snap[prov] = self.provider_status(prov, browser_mgr)
         snap["screencast"] = self.screencast_status(screencast_mgr)
         snap["checked_at"] = _time.time()
@@ -1899,6 +1917,10 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
             self._handle_botconfig_post()
             return
 
+        if path == "/api/botconfig/test":
+            self._handle_botconfig_test()
+            return
+
         if path == "/api/botconfig/avatar":
             self._handle_avatar_upload()
             return
@@ -1980,6 +2002,98 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
         _BOT_CONFIG_CACHE.update(data=None, mtime=0.0)
         self._send_json(200, bot_config_public_view())
 
+    def _handle_botconfig_test(self):
+        import urllib.request
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+            body = json.loads(self.rfile.read(content_length) or b"{}")
+        except (ValueError, json.JSONDecodeError):
+            self._send_json(400, {"ok": False, "error": "Invalid request body"})
+            return
+
+        provider = (body.get("provider") or "").strip().lower()
+        if provider and provider not in DIRECT_PROVIDER_PRESETS:
+            self._send_json(400, {"ok": False, "error": f"Unknown provider '{provider}'"})
+            return
+
+        base_url = (body.get("baseUrl") or "").strip()
+        if provider == "custom" and not base_url:
+            self._send_json(400, {"ok": False, "error": "baseUrl is required for custom API provider"})
+            return
+        if base_url and not base_url.startswith(("http://", "https://")):
+            self._send_json(400, {"ok": False, "error": "baseUrl must start with http:// or https://"})
+            return
+
+        model = (body.get("model") or "").strip()
+        if not model:
+            self._send_json(400, {"ok": False, "error": "model is required"})
+            return
+
+        # Resolve api_key
+        api_key = (body.get("apiKey") or "").strip()
+        bot = (body.get("bot") or "openclaw").strip().lower()
+        if not api_key:
+            cfg = load_bot_config()
+            bot_cfg = (cfg.get("bots", {}) or {}).get(bot, {}) or {}
+            api_key = (bot_cfg.get("apiKey") or "").strip()
+            if not api_key:
+                env = load_openclaw_config()
+                preset = DIRECT_PROVIDER_PRESETS.get(provider, DIRECT_PROVIDER_PRESETS["cerebras"])
+                env_key = preset.get("env_key")
+                if env_key:
+                    api_key = env.get(env_key, "").strip()
+                if not api_key and provider == "cerebras":
+                    api_key = env.get("CEREBRAS_API_KEY", "").strip()
+
+        if not api_key:
+            self._send_json(400, {"ok": False, "error": "API Key is required to test connection"})
+            return
+
+        if not base_url:
+            preset = DIRECT_PROVIDER_PRESETS.get(provider, DIRECT_PROVIDER_PRESETS["cerebras"])
+            base_url = preset.get("base_url", "")
+
+        # Prepare request
+        endpoint = base_url.rstrip("/") + "/chat/completions"
+        payload = {
+            "model": model,
+            "messages": [{"role": "user", "content": "Hello! Respond with exactly 'pong'"}],
+            "max_tokens": 10
+        }
+        
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+            "User-Agent": "OpenClawBot/1.0"
+        }
+
+        req = urllib.request.Request(
+            endpoint,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST"
+        )
+
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                if "choices" in data and len(data["choices"]) > 0:
+                    msg = data["choices"][0].get("message", {})
+                    content = msg.get("content") or msg.get("reasoning") or "Empty response"
+                    self._send_json(200, {"ok": True, "message": f"Connection verified successfully! Response: {content.strip()}"})
+                else:
+                    self._send_json(200, {"ok": False, "error": f"Invalid API response structure: {data}"})
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", errors="replace")
+            try:
+                err_json = json.loads(body)
+                msg = err_json.get("error", {}).get("message") or err_json.get("message") or body
+            except Exception:
+                msg = body
+            self._send_json(200, {"ok": False, "error": f"API Error {e.code}: {msg[:200]}"})
+        except Exception as e:
+            self._send_json(200, {"ok": False, "error": f"Connection failed: {e}"})
+
     def _handle_botconfig_post(self):
         try:
             content_length = int(self.headers.get("Content-Length", 0))
@@ -1993,20 +2107,23 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
             self._send_json(400, {"error": f"bot must be one of {sorted(BOT_CONFIG_KEYS)}"})
             return
 
-        # Validate the chosen model against the catalog for this bot.
-        model = (body.get("model") or "").strip()
-        if model:
-            valid_models = {m["id"] for m in BOT_MODEL_CATALOG.get(bot, [])}
-            if model not in valid_models:
-                self._send_json(400, {"error": f"Unknown model '{model}' for {bot}"})
-                return
-
         provider = (body.get("provider") or "").strip().lower()
         if provider and provider not in DIRECT_PROVIDER_PRESETS:
             self._send_json(400, {"error": f"Unknown provider '{provider}'"})
             return
 
+        # Validate the chosen model against the catalog for this bot (unless it's custom).
+        model = (body.get("model") or "").strip()
+        if model and provider != "custom":
+            valid_models = {m["id"] for m in BOT_MODEL_CATALOG.get(bot, [])}
+            if model not in valid_models:
+                self._send_json(400, {"error": f"Unknown model '{model}' for {bot}"})
+                return
+
         base_url = (body.get("baseUrl") or "").strip()
+        if provider == "custom" and not base_url:
+            self._send_json(400, {"error": "baseUrl is required for custom API provider"})
+            return
         if base_url and not base_url.startswith(("http://", "https://")):
             self._send_json(400, {"error": "baseUrl must start with http:// or https://"})
             return
@@ -2912,6 +3029,9 @@ async def run_command_workflow(cmd_type: str, provider: str = None):
                 await broadcast({"type": "state", "state": last_state})
 
                 success = await shared_browser_mgr.login(prov)
+                # Task 7: feed the live auth result into the service registry so
+                # the dashboard reflects the real session state.
+                service_registry.set_provider_auth(prov, bool(success))
                 if success:
                     answer = f"✅ Successfully logged in and updated session for **{prov.upper()}**!"
                 else:
@@ -2922,6 +3042,11 @@ async def run_command_workflow(cmd_type: str, provider: str = None):
             await broadcast({"type": "state", "state": last_state})
 
             status = await shared_browser_mgr.verify_sessions()
+            # Task 7: mirror every verified session's health into the registry
+            # ("healthy" => authenticated). Covers all providers, not just the
+            # queried one, so the dashboard updates in one pass.
+            for _prov, _state in (status or {}).items():
+                service_registry.set_provider_auth(_prov, _state == "healthy")
             if provider:
                 prov = provider.lower()
                 prov_status = status.get(prov, "unknown")
@@ -2936,6 +3061,8 @@ async def run_command_workflow(cmd_type: str, provider: str = None):
             else:
                 prov = provider.lower()
                 await shared_browser_mgr.session_manager.invalidate(prov)
+                # Task 7: an invalidated session is no longer authenticated.
+                service_registry.set_provider_auth(prov, False)
                 answer = f"✅ Session invalidated for **{prov.upper()}**."
 
         elif cmd_type == "new-chat":

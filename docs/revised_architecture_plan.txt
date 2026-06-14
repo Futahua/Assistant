@@ -1,0 +1,591 @@
+================================================================================
+ HYBRID AGENT ARCHITECTURE — Complete Project Record
+================================================================================
+
+This document records everything built and decided since the `feat/web-agent`
+branch was created, up to the current Deep Research–style architecture plan.
+
+================================================================================
+ 0. PROJECT ORIGIN & BRANCHING POINT
+================================================================================
+
+The codebase before branching had:
+  - A working `_browse_decision()` router → answer | search | extract | browse
+  - `TaskExecutor` dispatching single-mode requests
+  - `agent_controller.py` with the AX-tree-driven web agent (`web_do()`)
+  - `search_providers.py` (Google, DuckDuckGo, Bing, Brave)
+  - `extract.py` for URL content extraction
+  - `browser_manager.py` with Playwright provider sessions
+  - `session_manager.py` for cookie persistence
+  - `opencode_client.py` for LLM session management
+  - Discord bot in `discord-bridge/main.py`
+  - Provider adapters: Gemini, Claude, ChatGPT, DeepSeek
+
+What was missing: multi-step workflows. A user query like "find US financial
+news, ask Gemini to analyze, produce CSV, answer in Vietnamese" required
+search → extract → web_llm → answer. `_browse_decision` correctly identified
+this as needing multiple modes, but there was no engine to chain them.
+
+================================================================================
+ 1. FIRST FIXES (before workflow engine)
+================================================================================
+
+--- 1a. DuckDuckGo Parser Fix ---
+File: search_providers.py
+Problem: DDG HTML uses both `class="result-snippet"` and `class='result-snippet'`.
+  The regex was `["']` which only matched double quotes. Single-quoted attributes
+  were silently missed, returning empty snippets.
+Fix: Changed regex to `['\"]` to match both quote styles.
+Also: DDG redirect URLs are protocol-relative (`//duckduckgo.com/l/?uddg=...`).
+  Added `urllib.parse.parse_qs` decoding to extract real target URLs.
+Status: Working.
+
+--- 1b. Log Encoding Fix ---
+File: discord-bridge/main.py, function `log()`
+Problem: Non-Latin characters (Vietnamese, Chinese) raised `UnicodeEncodeError`
+  on Windows console, crashing the log call.
+Fix: `except UnicodeEncodeError` widened to `except (UnicodeEncodeError, OSError)`,
+  with an inner try/except `OSError: pass` to survive console encoding failures.
+Status: Working.
+
+--- 1c. BrowseDecision Extended ---
+File: agent_controller.py, class `BrowseDecision`
+Change: `mode` Literal extended from `["answer", "search", "extract", "browse"]`
+  to `["answer", "search", "extract", "browse", "workflow"]`.
+Reason: `_browse_decision` now needed a way to signal "this request needs multiple
+  capabilities chained together" vs a single-mode request.
+Status: Working. The router correctly outputs `mode=workflow confidence=0.95`
+  for multi-step Vietnamese queries.
+
+================================================================================
+ 2. TASK EXECUTOR PASSTHROUGH
+================================================================================
+
+File: task_executor.py, method `execute()`
+Logic:
+  1. Call `_browse_decision(prompt, browser_mgr, model_name)`.
+  2. `if decision.mode == "workflow": return "workflow", ""`
+  3. Otherwise: route to search | extract | browse | answer based on mode + confidence.
+  4. Confidence tiers: ≥0.85 → execute directly; ≥0.6 → execute with fallback;
+     <0.6 → return answer (empty string → normal chat).
+Purpose: TaskExecutor remains the single entry point for all non-command messages.
+  "workflow" passthrough lets main.py detect it and spawn WorkflowExecutor.
+Status: Working.
+
+================================================================================
+ 3. FIRST WORKFLOW ENGINE (agent-loop, now being replaced)
+================================================================================
+
+--- 3a. workflow_planner.py ---
+  - define `WorkflowStep(action, params)` and `WorkflowContext(outputs, last_result, step_count)` dataclasses.
+  - `MAX_STEPS = 8` hard cap.
+  - `decide_next_step(context, browser_mgr, model_name)`:
+      1. Build prompt with step count + previous outputs.
+      2. Ask LLM: "Decide the next action — search | extract | browse | web_llm | answer".
+      3. Return JSON: `{"action": "...", "params": {...}}`.
+      4. On parse failure: fall back to last output or search.
+
+--- 3b. workflow_executor.py ---
+  - `WorkflowExecutor.execute(initial_prompt, progress_callback)`:
+      1. Create WorkflowContext(last_result=initial_prompt).
+      2. while step_count < MAX_STEPS:
+           a. `decision = await decide_next_step(...)`.
+           b. If decision.action == "answer":
+                - step 1 and response < 50 chars: REJECT → force search.
+                - Otherwise: return response (terminate).
+           c. Call progress_callback(emoji, status).
+           d. Dispatch to search | extract | browse | web_llm handler.
+           e. Append result to context.outputs.
+      3. After MAX_STEPS: return last_result.
+  - Dispatch handlers: `_search` → web_search, `_extract` → extract_url,
+    `_browse` → web_do, `_web_llm` → browser_mgr.query(provider, prompt).
+  - Progress callback: receives (emoji, status) before each non-answer step.
+
+--- 3c. main.py routing (lines ~2500-2560) ---
+  - Call TaskExecutor.execute(prompt).
+  - If mode == "workflow":
+      Send "🧐 Researching..." message.
+      Define async on_progress(emoji, status) → edit the message.
+      Create WorkflowExecutor → execute(prompt, progress_callback=on_progress).
+      On result: edit message with final answer.
+  - If mode == "search"/"extract"/"browse": send result directly.
+  - If mode == "answer": fall through to normal chat.
+
+--- 3d. Step-1 answer guard ---
+File: workflow_executor.py, lines 48-65
+Problem: decide_next_step returned `action=answer` on step 1 for every multi-step
+  query, producing generic greetings instead of real research.
+Fix: if `action == "answer" and step_count == 1`:
+  - If response > 50 chars → return it (substantial answer from model's knowledge).
+  - If response <= 50 chars → reject, force search with original query.
+Status: Partial mitigation. The model sometimes returned longer generic answers
+  that passed the 50-char check but still didn't do real work.
+
+--- 3e. Error fallback hardening ---
+File: workflow_planner.py, decide_next_step exception handler.
+  - On LLM timeout/parse failure with existing outputs: return answer with last output.
+  - On LLM timeout/parse failure without outputs: force search with current query.
+  - Timeout increased from 30s to 60s to reduce timeout failures.
+Status: Working but not the root cause — the problem is the LLM choosing "answer"
+  on step 1, not the LLM failing.
+
+================================================================================
+ 4. THE RELIABILITY PROBLEM
+================================================================================
+
+Root cause: `decide_next_step()` asks the OpenCode model (`opcode/big-pickle`) to
+  output structured JSON with a specific action + params. The model frequently
+  ignores format instructions and returns natural language or a generic answer.
+
+Observed behaviors:
+  - "tìm tin tài chính Mỹ hôm nay, hỏi gemini phân tích thành file csv, trả lời
+    bằng tiếng Việt" → decide_next_step returned `action=answer` on step 1.
+    Log: `Agent step 1/8: action=answer`
+  - The 50-char guard didn't trigger because the answer was longer.
+  - The guard only catches empty/short answers, not wrong ones.
+  - The prompt "Steps completed: 0 → you CANNOT use answer" was ignored.
+  - The model is unreliable for complex JSON schema following when the prompt
+    requires understanding context and making a multi-option decision.
+
+Contrast: `_browse_decision()` uses the same model but works reliably because
+  its prompt is simpler — one JSON field (`mode`), no context to track, no
+  step history. This confirmed the model can route but cannot plan.
+
+================================================================================
+ 5. FIRST PROPOSED FIX (linear pipeline — now superseded)
+================================================================================
+
+Approach: Replace LLM-based `decide_next_step` with a deterministic 4-step plan:
+  Step 1: search(query=user_query)
+  Step 2: extract(url=first_result)
+  Step 3: web_llm(provider=detected_from_query) or answer
+  Step 4: answer
+
+Status: DOCUMENTED BUT NOT IMPLEMENTED. The user reviewed this approach and
+  correctly identified it as too rigid — a pipeline, not an agent.
+
+================================================================================
+ 6. AUDITOR FEEDBACK (implementation brief 4.txt)
+================================================================================
+
+Received: D:\feedback\implementation brief 4.txt (848 lines)
+
+Key points:
+  - Current architecture quality: Moderate. Reliability: Weak.
+  - "The root problem is that workflow orchestration has been delegated to an LLM."
+  - P0: Remove decide_next_step, introduce deterministic state machine, replace
+    MAX_STEPS, introduce structured context.
+  - P1: Workflow types (Research/Comparison/Extraction/Browse/Provider/etc.),
+    observability (WorkflowEvent → JSONL), checkpointing, failure recovery.
+  - P2-P3: Provider router, parallel execution, tool registry, memory, DSL, governance.
+  - Target: reliability 9/10, debuggability 9/10, auditability 10/10.
+
+Gap analysis against current code:
+  P0 Violations: decide_next_step still exists, no state machine, MAX_STEPS=8 hardcoded,
+    WorkflowContext still uses outputs[]/last_result/step_count.
+  P1 Violations: single generic workflow, minimal logging, no structured events,
+    no checkpoint recovery in workflow, weak failure recovery.
+  P2 Violations: no provider abstraction, fully sequential, dispatch dict, no memory.
+
+================================================================================
+ 7. USER REVISION: DEEP RESEARCH VISION
+================================================================================
+
+The user reviewed the linear pipeline plan and the auditor brief and concluded:
+
+  "INITIAL_SEARCH → URL_SELECTION → EXTRACTION → ANALYSIS → SYNTHESIS → FINAL_RESPONSE
+   is not an agent. It's a pipeline. Real agents can discover, backtrack, branch,
+   compare, verify, and search again."
+
+Their vision: Deep Research / Manus / OpenManus / Claude Research / Operator /
+  autonomous exploratory agents. Not a linear pipeline.
+
+Their proposed hybrid architecture:
+  Layer 1: Deterministic Runtime — owns state, transitions, retries, checkpoints,
+    logging, recovery. LLM never touches this.
+  Layer 2: Research Brain — LLM returns `{"assessment": {...}, "research_directions":
+    [...], "recommended_intents": [...]}` — not actions, but proposals.
+  Layer 3: Research Graph — `ResearchNode` with parent/child links, not a flat
+    output list. Supports backtracking and branching.
+  Layer 4: Intent-Based State Machine — AgentIntent enum (SEARCH, EXTRACT, VERIFY,
+    COMPARE, CALL_PROVIDER, REFLECT, FINISH...). LLM proposes intents, runtime
+    validates against transition table.
+  Layer 5: Research Reflection — after every cycle: known/unknown/conflicts/next_steps.
+  Layer 6: Evidence Sufficiency — reflection's `.sufficient` flag determines
+    whether to continue or finish.
+  Layer 7: Multi-Agent — future, do not build yet.
+
+Key principle: "LLM proposes intent → Runtime validates → Runtime executes → Graph updated"
+
+================================================================================
+ 8. REVISED ARCHITECTURE (current plan)
+================================================================================
+
+--- Layer 1: Deterministic Runtime (agent_runtime.py) ---
+Owns all control-plane logic:
+  - State (current phase, allowed transitions, validation)
+  - Retries (backoff policy, max attempts per tool)
+  - Checkpoints (per-state snapshots for crash recovery / replay)
+  - Tools (registry: search, extract, browse, web_llm, etc.)
+  - Budget (max steps, max runtime, max tokens, max cost)
+  - Observability (structured WorkflowEvent → JSONL)
+  - Memory (session + workflow + experience stores)
+  - Execution loop: observe → assess → validate → execute → reflect
+No LLM prompts in this layer.
+
+--- Layer 2: Research Brain (research_agent.py) ---
+Called by runtime with:
+  - user_query (original)
+  - research_graph (all nodes discovered so far)
+  - current_assessment (from last reflection)
+  - budget_remaining (steps, tokens, time)
+Returns (not actions — proposals):
+  {
+    "assessment": {"enough_evidence": bool, "confidence": float,
+                    "conflicts_found": bool, "gaps_identified": [...]},
+    "research_directions": [...],
+    "recommended_intents": ["SEARCH", "EXTRACT", ...],
+    "reasoning": "..."
+  }
+
+--- Layer 3: Research Graph (research_graph.py) ---
+Replaces flat `outputs[]` with typed nodes:
+  @dataclass
+  class ResearchNode:
+      id: str
+      type: Literal["query", "search", "extract", "analysis",
+                     "verification", "comparison", "provider_call"]
+      content: str
+      source: str
+      confidence: float
+      parent_ids: list[str]
+      children_ids: list[str]
+      metadata: dict
+Example graph:
+  Query("tìm tin tài chính Mỹ hôm nay…")  ← root
+    ├── Search("US financial news today")
+    │     ├── Extract(reuters.com/article1) → Analysis
+    │     └── Extract(bloomberg.com/article2) → Analysis
+    ├── ProviderCall(gemini, "analyze and produce CSV")
+    └── Answer(final response)
+
+--- Layer 4: Intent-Based State Machine (agent_intents.py) ---
+  class AgentIntent(Enum):
+      SEARCH, EXTRACT, BROWSE, CALL_PROVIDER, VERIFY, COMPARE,
+      SUMMARIZE, REFLECT, FINISH
+Transition table (keyed by current node type, not step number):
+  SEARCH → EXTRACT, SEARCH, REFLECT, FINISH
+  EXTRACT → ANALYSIS, VERIFY, COMPARE, SEARCH, REFLECT, FINISH
+  ANALYSIS → SEARCH, VERIFY, COMPARE, CALL_PROVIDER, SUMMARIZE, REFLECT, FINISH
+  VERIFY → SEARCH, EXTRACT, REFLECT, FINISH
+  COMPARE → SEARCH, EXTRACT, SUMMARIZE, REFLECT, FINISH
+  CALL_PROVIDER → ANALYSIS, SEARCH, REFLECT, FINISH
+  REFLECT → SEARCH, EXTRACT, CALL_PROVIDER, VERIFY, COMPARE, FINISH
+  SUMMARIZE → FINISH, SEARCH, VERIFY
+  FINISH → (terminal)
+LLM proposes intents. Runtime validates against this table.
+
+--- Layer 5: Research Reflection (research_reflection.py) ---
+After every tool execution cycle:
+  prompt = "What do we know? What remains unknown? Conflicts? Sufficient?"
+  Output: Reflection(known, unknown, conflicts, confidence, sufficient, next_directions)
+Stored as a REFLECT node in the graph.
+Feeds into next research_brain call.
+
+--- Layer 6: Evidence Sufficiency ---
+No separate engine. Sufficiency IS `reflection.sufficient`.
+  while budget_remaining:
+      proposal = await brain.propose(graph, reflection, budget)
+      for intent in proposal.recommended_intents:
+          if not runtime.can_transition(current_node_type, intent): continue
+          result = await runtime.execute(intent)
+          graph.add_node(result)
+      reflection = await reflect.assess(graph)
+      if reflection.sufficient:
+          return await brain.synthesize_answer(graph)
+  return partial_answer(graph)
+
+--- Layer 7: Multi-Agent (future) ---
+Not before single-agent is solid.
+
+================================================================================
+ 9. WHAT STAYS / GETS DELETED / GETS CREATED
+================================================================================
+
+KEPT (unchanged):
+  - _browse_decision() and BrowseDecision — still routes to workflow
+  - TaskExecutor — single-mode search/extract/browse/answer
+  - search_providers.py — web_search()
+  - extract.py — extract_url()
+  - web_do() — interactive browser agent
+  - main.py routing block — calls workflow or TaskExecutor
+  - agent_controller.py — AX-tree agent, checkpoint helpers, experience notes
+  - session_manager.py — cookie persistence
+  - browser_manager.py — Playwright contexts, provider sessions
+  - opencode_client.py — LLM session management
+
+DELETED:
+  - workflow_planner.py — decide_next_step(), WorkflowStep, WorkflowContext,
+    MAX_STEPS removed entirely
+  - Linear _next_state() — never written, but now formally cancelled
+
+CREATED (new files):  ✅ ALL IMPLEMENTED
+  - agent_runtime.py — deterministic loop, budget, checkpoints, tool wrappers
+  - agent_intents.py — AgentIntent enum, transition table, validation logic
+  - research_graph.py — ResearchNode, graph CRUD, context builder
+  - research_memory.py — SessionMemory, WorkflowMemory, ExperienceMemory (P2 placeholder)
+  - research_agent.py — LLM brain (propose intents, not actions)
+  - research_reflection.py — LLM reflection (assess evidence, sufficiency)
+
+MODIFIED:  ✅ BOTH DONE
+  - workflow_executor.py — thin orchestrator wrapping AgentRuntime. Same public interface.
+  - config.py — added budget config fields (research_max_steps, research_max_runtime,
+    research_max_llm_calls, research_event_log)
+
+================================================================================
+ 10. REAL-WORLD TESTING RESULTS
+================================================================================
+
+Test 1: "tìm tin tài chính Mỹ hôm nay, hỏi gemini phân tích thành file csv,
+         trả lời bằng tiếng Việt" (multi-step Vietnamese query)
+  - _browse_decision: mode=workflow confidence=0.95 ✓
+  - Workflow triggered. ✓
+  - Agent step 1/8: action=answer ✗ (decide_next_step returned answer on step 1)
+  - Guard rejected it (too short) → forced search.
+  - Result: VinaCapital article (3-day-old real news).
+  - Problem: LLM skipped the Gemini/web_llm step entirely — answered from
+    its own search results without the requested provider analysis.
+
+Test 2: "tìm tin tài chính Mỹ hôm nay..." (same query, second run)
+  - _browse_decision: mode=workflow confidence=0.95 ✓
+  - Agent step 1/8: action=answer ✗ (returned generic greeting)
+  - 50-char guard may have triggered or not — the response was generic.
+  - Problem: decide_next_step consistently cannot be trusted.
+
+Test 3: "hỏi gemini định nghĩa của kinh tế vĩ mô"
+  - _browse_decision: mode=answer confidence=... (correct — definition question)
+  - TaskExecutor returned ("answer", "") → fell through to normal chat.
+  - Bot responded with correct definition of macroeconomics in Vietnamese. ✓
+  - Confirmed the router works correctly for single-mode queries.
+
+Test 4: "hỏi gemini định nghĩa của kinh tế vĩ mô" (repeated three times, after restart)
+  - Bot had restarted at 23:40. Messages may have been lost during restart window.
+  - Gemini login was performed successfully via browser: session saved to
+    `sessions/gemini.json` at 23:39:12.
+  - After restart at 23:40:26, all four providers (chatgpt, claude, gemini, deepseek)
+    had sessions loaded successfully from saved state.
+  - Cookie persistence system works: `agent_save_cookies = True`, saved via
+    `storage_state()` on context creation and shutdown.
+
+================================================================================
+ 11. COOKIE / SESSION PERSISTENCE STATUS
+================================================================================
+
+System exists and works correctly:
+  - config: agent_save_cookies = True (default)
+  - browser_manager.save_agent_cookies() → saves agent context to sessions/agent_session.json
+  - browser_manager.save_all_provider_cookies() → saves each provider context
+  - session_manager.py: loads storage_state on create_context(), exports on launch_login()
+  - Checkpointing: saves cookies every 3 steps during agent runs (agent_controller.py:1656)
+  - /web-llm-login <provider> slash command exists and works
+
+Problem: normal chat handler (non-workflow, non-web_do) doesn't use the provider
+  sessions. It only answers from the OpenCode model's own knowledge. To use Gemini
+  in a workflow, the provider context must be created with the saved session —
+  which browser_manager.py already does on startup. The workflow's web_llm handler
+  calls `browser_mgr.query("gemini", prompt)` which uses the saved session.
+
+================================================================================
+ 12. FILE LAYOUT (final)
+================================================================================
+
+discord/browser_automation/
+    agent_runtime.py            ← NEW  deterministic loop + budget + tools
+    agent_intents.py            ← NEW  AgentIntent enum + transition table
+    agent_controller.py         ← KEPT (includes _browse_decision, web_do,
+                                        checkpoint helpers, experience notes)
+    research_graph.py           ← NEW  ResearchNode + graph CRUD
+    research_memory.py          ← NEW  memory stores
+    research_agent.py           ← NEW  LLM brain (propose intents)
+    research_reflection.py      ← NEW  LLM reflection (assess evidence)
+    workflow_executor.py        ← MODIFIED (thin orchestrator)
+    task_executor.py            ← KEPT
+    search_providers.py         ← KEPT
+    extract.py                  ← KEPT
+    session_manager.py          ← KEPT
+    browser_manager.py          ← KEPT
+    config.py                   ← KEPT
+    opencode_client.py          ← KEPT
+    run_login.py                ← KEPT
+
+discord/discord-bridge/
+    main.py                     ← KEPT (routing block unchanged)
+
+DELETED:
+    workflow_planner.py         ← removed entirely
+
+OTHER DOCS:
+    docs/hybrid_agent_architecture.txt    ← Previous auditor handoff (superseded)
+    docs/target_architecture.txt          ← Linear pipeline sketch (cancelled)
+    docs/code_examples.txt                ← P0 code examples (superseded by this plan)
+    docs/full_codebase.txt                ← Raw source dump for auditing
+    docs/revised_architecture_plan.txt    ← THIS FILE (current)
+
+================================================================================
+ 13. PRIORITY ORDER
+================================================================================
+
+P0 — Build the loop that works  ✅ COMPLETED 2026-06-12 by Claude Opus
+  [x] agent_intents.py — AgentIntent enum + transition validation
+  [x] research_graph.py — ResearchNode, add_node, to_context, last_reflection
+  [x] agent_runtime.py — main loop, budget, checkpoints, tool wrappers
+  [x] research_agent.py — LLM propose() returning assessment + recommended_intents
+  [x] research_reflection.py — LLM assess() returning known/unknown/conflicts/sufficient
+  [x] Modify workflow_executor.py — wire it all together
+  [x] Delete workflow_planner.py — removed entirely
+
+P1 — Make it reliable
+  [ ] Checkpoint after every tool execution (runtime has event log, per-step checkpoint pending)
+  [ ] Retry with backoff per tool
+  [ ] Budget enforcement (max steps + max runtime)  ← runtime has Budget class with max_steps/max_runtime/max_llm_calls
+  [ ] Structured events → JSONL  ← WorkflowEvent dataclass + event_log method implemented
+
+P2 — Make it smart
+  [ ] ResearchMemory — learn from past workflows (good domains, blocked sites)
+  [ ] Better context window management for graph → LLM prompt
+  [ ] Evidence conflict resolution path
+
+P3 — Scale
+  [ ] Multi-agent (manager + worker agents)
+  [ ] Workflow DSL for declarative workflow definitions
+  [ ] Domain allowlists / permissions / approval gates
+
+================================================================================
+ 14. KEY DESIGN DECISIONS (summary)
+================================================================================
+
+1. LLM proposes intents, not actions.
+   Runtime validates and executes. This prevents the LLM from issuing invalid
+   or premature commands while preserving its research judgment.
+
+2. Research graph, not step counter.
+   Nodes link via parent/child IDs. Backtracking and branching are native.
+   The graph IS the context passed to the LLM — no separate bucket of strings.
+
+3. Reflection loop drives termination.
+   After every cycle: assess known/unknown/conflicts/sufficient. The `.sufficient`
+   flag is the finish gate, not a step count. Budget is the hard cap.
+
+4. Three LLM calls per cycle (propose → reflect → synthesize), each independent.
+   If one fails, the runtime recovers (re-prompt, fallback, or partial answer).
+   No single LLM failure derails the entire workflow.
+
+5. Linear pipelines are rejected.
+   Fixed SEARCH→EXTRACT→ANALYSIS→ANSWER removes the agent's ability to discover,
+   backtrack, branch, compare, and verify. The transition table allows any
+   legal intent from any compatible node type.
+
+6. Deterministic runtime owns everything the LLM can't be trusted with.
+   State machine, retries, budget, checkpoints, tools, logging — all hardcoded.
+   The LLM only provides bounded reasoning inside predefined states.
+
+================================================================================
+ 15. COMPARISON TO CURRENT CODE
+================================================================================
+
+                    Current (live code)        Target (revised plan)
+                    ─────────────────────      ─────────────────────
+  Router            _browse_decision()         Same (keep)
+  Single-mode       TaskExecutor               Same (keep)
+  Multi-mode        WorkflowExecutor           Thin orchestrator
+  Step decision     decide_next_step(LLM)      research_agent.propose(LLM)
+  Decision format   {"action":...}             {"assessment":..., "recommended_intents":[...]}
+  State tracking    WorkflowContext            ResearchGraph
+  Context format    Flat outputs[] list        Typed ResearchNode tree
+  Transitions       Agent-loop (free)          Intent-based transition table
+  Termination       MAX_STEPS=8                Budget (steps + time) + reflection.sufficient
+  Error recovery    Return error string        Retry policy + fallback + partial answer
+  Observability     Logger.info()              WorkflowEvent → JSONL
+  LLM isolation     One call controls all      Three calls, each independent, runtime recovers
+
+================================================================================
+ 17. HERMES AGENT INSTALLATION
+================================================================================
+
+On 2026-06-09 at 23:49, the user ran:
+  ollama launch hermes-desktop
+
+This installed Nous Research's Hermes Agent as a separate system under:
+  D:\LapSlop brotherhood\Programs\Assistant\HermesAI\.hermes\
+
+Installation details:
+  - Managed uv 0.11.20 installed into .hermes/bin
+  - Python 3.11.15 (existing) detected
+  - Git 2.53.0 (existing) detected
+  - Node.js v24.14.1 (existing) detected
+  - ripgrep 14.1.1 (existing) detected
+  - ffmpeg (existing) detected
+  - Repository cloned via HTTPS (SSH failed due to no host key) from
+    Nous Research's hermes-agent repo (5706 objects, 50.74 MiB)
+  - Virtual environment created at:
+    .hermes/hermes-agent/venv/
+  - 97 packages installed (hash-verified via uv.lock)
+  - Playwright Chromium installed (browser tools)
+  - TUI dependencies installed
+  - hermes command added to user PATH:
+    .hermes/hermes-agent/venv/Scripts
+  - Existing .env and config.yaml preserved (already present in .hermes/)
+  - 73 total bundled skills synced (1 new, 25 updated, 44 unchanged,
+    3 user-modified kept: hermes-agent, opencode, requesting-code-review)
+  - discord.py 2.7.1 installed (required for DISCORD_BOT_TOKEN)
+  - Bootstrap marker written to .hermes/hermes-agent/.hermes-bootstrap-complete
+  - Setup wizard skipped (-SkipSetup)
+  - Gateway prompt displayed at end (user deferred, answered N)
+
+Relationship to this project:
+  - Hermes is an independent agent framework by Nous Research
+  - It has its own gateway (port 8090), its own venv, and its own skills system
+  - The existing discord bridge bot (RoketPunchaBluu) runs in a separate venv
+    at discord-bridge/.venv/ — no conflict
+  - The .hermes config shares the same root directory
+    (D:\LapSlop brotherhood\Programs\Assistant\HermesAI\.hermes)
+    but is otherwise independent
+  - The opencode skill was already user-modified, which means the bridge bot's
+    OpenCode integration is visible to Hermes as a skill
+  - Future integration possibility: Hermes gateway could route tasks to the
+    bridge bot via MCP or skills, but this is not currently configured
+
+To start Hermes gateway later:
+  hermes gateway run
+
+================================================================================
+ 18. RISK ASSESSMENT
+================================================================================
+
+Risk: The new `research_agent.propose()` also requires structured JSON output
+  from the LLM — won't it fail like `decide_next_step`?
+Mitigation:
+  - Simpler prompt: "assess evidence, recommend intents" is easier than
+    "pick one exact action + params based on context history."
+  - Three independent LLM calls: if `propose` fails, the runtime can re-prompt
+    or use the last known reflection. If `reflect` fails, can use previous
+    assessment. If `synthesize` fails, can return partial answer from graph.
+  - The old system had one do-or-die LLM call. The new system isolates failures.
+
+Risk: Research graph grows unbounded.
+Mitigation: Budget manager caps nodes, truncates old branches, or summarizes
+  low-confidence branches before adding new nodes. Worksession budget is the
+  final safeguard.
+
+Risk: LLM proposes invalid intents.
+Mitigation: Runtime validates every intent against the transition table.
+  Invalid intents are silently dropped — the loop continues with the next
+  valid intent. The LLM cannot derail the workflow.
+
+Risk: Infinite loop if reflection never returns sufficient=true.
+Mitigation: Budget (max steps + max runtime + max tokens) is enforced by the
+  deterministic runtime. Hard stop always wins.
+
+================================================================================
+ END OF DOCUMENT
+================================================================================

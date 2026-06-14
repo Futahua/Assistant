@@ -1,0 +1,148 @@
+"""The unified agent loop — one brain, any surface.
+
+Given an objective and a SurfaceProvider (web, code, or desktop), this loop runs
+the same perceive -> reason -> act -> observe cycle for ALL surfaces, using the
+model-agnostic reason() core. A new surface needs NO new loop — just a provider.
+
+This is the keystone of the spine: every cross-cutting concern (approval, memory,
+telemetry, cancellation) is written ONCE here and inherited by every surface.
+
+Kept deliberately small and readable. It reuses the proven decision pattern from
+the web agent (reason -> parse JSON action -> dispatch), generalized to the
+contract's Tool/Observation/ActionResult.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable
+
+from .contract import ActionResult, Observation, SurfaceProvider, Tool
+
+# A reasoner is anything shaped like OpenCodeClient.reason: (system, user) -> text.
+Reasoner = Callable[[str, str], "Awaitable[str]"]
+
+# An approver gates destructive actions. Default = auto-approve (owner trust;
+# zero-friction-security). A real one can prompt the Web UI / Discord.
+Approver = Callable[[Tool, dict], "Awaitable[bool]"]
+
+
+@dataclass
+class LoopResult:
+    status: str                 # "done" | "max_steps" | "error" | "cancelled"
+    answer: str                 # final result text
+    steps: int
+    history: list[str] = field(default_factory=list)
+
+
+async def _auto_approve(tool: Tool, params: dict) -> bool:
+    return True
+
+
+def _parse_action(raw: str) -> dict:
+    """Turn the model's raw text into {tool, params}. Same robust pattern the web
+    agent uses: strip fences, parse JSON, else find the first object, else done."""
+    s = re.sub(r"^```(?:json)?\s*", "", (raw or "").strip())
+    s = re.sub(r"\s*```$", "", s).strip()
+    for candidate in (s, None):
+        try:
+            if candidate is None:
+                m = re.search(r"\{.*\}", s, re.DOTALL)
+                if not m:
+                    break
+                candidate = m.group()
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict) and "tool" in parsed:
+                parsed.setdefault("params", {})
+                return parsed
+        except Exception:
+            continue
+    return {"tool": "done", "params": {"result": (raw or "")[:300], "confidence": "low"}}
+
+
+def _build_prompt(objective: str, obs: Observation, tools: list[Tool],
+                  history: list[str]) -> tuple[str, str]:
+    """One prompt builder for every surface."""
+    tool_lines = "\n".join(f'  - {t.name}: {t.description}' for t in tools)
+    system = (
+        f"You are an agent acting on the '{obs.surface}' surface. Complete the "
+        "objective by issuing ONE action at a time as a JSON object.\n"
+        "Respond with ONLY a JSON object: {\"tool\": \"<name>\", \"params\": {...}}. "
+        "No prose, no markdown.\n\n"
+        "Available actions:\n" + tool_lines + "\n\n"
+        "Use the 'done' action when the objective is met: "
+        '{"tool": "done", "params": {"result": "<answer>"}}.'
+    )
+    hist = "\n".join(f"{i+1}. {h}" for i, h in enumerate(history[-10:])) or "None yet."
+    user = (
+        f"Objective: {objective}\n\n"
+        f"Current state ({obs.surface}):\n{obs.summary_text[:6000]}\n\n"
+        f"Recent actions:\n{hist}\n\n"
+        "What is the single next action?"
+    )
+    return system, user
+
+
+async def run_agent(
+    objective: str,
+    surface: SurfaceProvider,
+    reason: Reasoner,
+    *,
+    max_steps: int = 12,
+    approve: Approver | None = None,
+    on_step: Callable[[str], Any] | None = None,
+) -> LoopResult:
+    """Drive one surface to complete an objective. Surface-agnostic."""
+    approve = approve or _auto_approve
+    tools = {t.name: t for t in surface.tools()}
+    history: list[str] = []
+
+    async def _emit(msg: str):
+        history.append(msg)
+        if on_step:
+            try:
+                res = on_step(msg)
+                if hasattr(res, "__await__"):
+                    await res
+            except Exception:
+                pass
+
+    for step in range(1, max_steps + 1):
+        obs = await surface.observe()
+        system, user = _build_prompt(objective, obs, list(tools.values()), history)
+        try:
+            raw = await reason(system, user)
+        except Exception as e:
+            return LoopResult("error", f"reasoning failed: {e}", step, history)
+
+        action = _parse_action(raw)
+        name = action.get("tool", "")
+        params = action.get("params", {}) or {}
+
+        if name == "done":
+            answer = params.get("result", "") or "(done, no result text)"
+            await _emit(f"done: {answer[:80]}")
+            return LoopResult("done", answer, step, history)
+
+        tool = tools.get(name)
+        if tool is None:
+            await _emit(f"invalid action '{name}' — retrying")
+            continue
+
+        # Cross-cutting safety: destructive actions gated once, here, for ALL surfaces.
+        if tool.destructive and not await approve(tool, params):
+            await _emit(f"blocked (not approved): {name}")
+            return LoopResult("cancelled", f"Action '{name}' was not approved.", step, history)
+
+        result: ActionResult = await tool.handler(None, params)
+        await _emit(f"{name} -> {result.status}: {result.summary[:80]}")
+        if result.status == "cancelled":
+            return LoopResult("cancelled", result.summary, step, history)
+        # A terminal tool (e.g. a delegated whole-task) finishes the objective on
+        # success — no need to re-observe and keep looping.
+        if tool.terminal and result.status == "ok":
+            return LoopResult("done", result.summary, step, history)
+
+    return LoopResult("max_steps", "Reached step limit without finishing.", max_steps, history)

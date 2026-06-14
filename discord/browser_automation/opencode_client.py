@@ -20,6 +20,7 @@ import base64
 import json
 import logging
 import os
+import urllib.error
 import urllib.request
 from typing import Any
 
@@ -38,7 +39,22 @@ DEFAULT_OPENCODE_EXE = (
 
 
 class OpenCodeClientError(Exception):
-    """Raised when OpenCode session creation, dispatch, or polling fails."""
+    """Transient/transport failure — the caller may fall back or retry."""
+
+
+class ProviderAuthError(OpenCodeClientError):
+    """The model provider rejected the request (no API key / misroute / 401).
+
+    NOT retryable on the same provider — the caller should fall back to a
+    different path, not loop. A provider misroute returns HTTP 200 with an EMPTY
+    body (verified against the live server), so this is detected from an empty/
+    unparseable 200 or a response lacking the success ``step-finish`` marker —
+    NOT only from an explicit ``info.error`` field (which is often null).
+    """
+
+
+class EmptyResponseError(OpenCodeClientError):
+    """200 OK but no usable assistant text — a real failure, not a silent hang."""
 
 
 class OpenCodeClient:
@@ -248,6 +264,96 @@ class OpenCodeClient:
             f"Polling timed out after {poll_count * poll_interval}s"
         )
 
+    def _model_obj(self) -> dict[str, str]:
+        """Split ``provider/model`` into the {providerID, modelID} object the
+        /message endpoint requires (or it misroutes to google → no key). Guards
+        a bare model id (no slash) by defaulting the provider to ``opencode``."""
+        provider, sep, model = self.model.partition("/")
+        if not sep:
+            provider, model = "opencode", self.model
+        return {"providerID": provider, "modelID": model}
+
+    async def _post_message_inline(
+        self,
+        session_id: str,
+        prompt: str,
+        timeout: int = 45,
+    ) -> str:
+        """POST /session/{id}/message and return the inline assistant text.
+
+        The fast path: no opencode.exe subprocess, no poll loop — the assistant
+        text comes back inline in ~3-5s (verified). Raises ProviderAuthError on
+        an empty/unparseable 200 or a response missing the ``step-finish``
+        success marker (a provider misroute returns an EMPTY 200 body, so we
+        must NOT treat that as a transient error or it loops on a dead path).
+        """
+        body = json.dumps({
+            "model": self._model_obj(),
+            "parts": [{"type": "text", "text": prompt}],
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.opencode_url}/session/{session_id}/message",
+            data=body,
+            headers={"Content-Type": "application/json", **self._auth_header()},
+            method="POST",
+        )
+        try:
+            resp = await _async_urlopen(req, timeout=timeout)
+            with resp:
+                raw = resp.read()
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                raise ProviderAuthError(f"HTTP {e.code} on inline message") from e
+            raise OpenCodeClientError(f"Inline message HTTP {e.code}") from e
+        except Exception as e:
+            raise OpenCodeClientError(f"Inline message failed: {e}") from e
+
+        # A provider misroute (e.g. google with no key) returns 200 + EMPTY body.
+        if not raw or not raw.strip():
+            raise ProviderAuthError("Empty 200 body — provider misroute / missing key")
+        try:
+            data = json.loads(raw)
+        except Exception as e:
+            raise ProviderAuthError(f"Unparseable 200 body — provider failure: {e}") from e
+
+        info = data.get("info", {}) or {}
+        if info.get("error"):
+            raise ProviderAuthError(f"Provider error: {info['error']}")
+
+        parts = data.get("parts", []) or []
+        # Positive success marker: the server emits a step-finish part on a real
+        # completion. Its absence on a 200 means the provider didn't actually run.
+        has_finish = any(p.get("type") == "step-finish" for p in parts)
+        text = "".join(
+            p.get("text", "") for p in parts if p.get("type") == "text"
+        ).strip()
+        if not has_finish and not text:
+            raise ProviderAuthError("No step-finish and no text — provider failure")
+        if not text:
+            raise EmptyResponseError(f"No text parts; info={info}")
+        return text
+
+    async def reason(
+        self,
+        system_text: str,
+        user_text: str,
+        *,
+        session_id: str | None = None,
+        timeout: int = 45,
+    ) -> str:
+        """Transport-agnostic reasoning step: (system, user) → raw assistant text.
+
+        This is the shared (observation → decision) surface. The web agent feeds
+        an accessibility-tree prompt; a future DesktopAgent feeds a UIA-tree
+        prompt — both get back raw text and parse their own action. Pure: no
+        Playwright, no page, no action parsing. Defaults to the fast HTTP-direct
+        path with a fresh session (the prompt is self-contained, so per-call
+        sessions avoid the context bloat that reusing one session would stack).
+        """
+        combined = system_text + "\n\n---\n\n" + user_text
+        sid = session_id or await self.create_session()
+        return await self._post_message_inline(sid, combined, timeout=timeout)
+
     async def complete(
         self,
         prompt: str,
@@ -260,6 +366,10 @@ class OpenCodeClient:
 
         Returns the complete messages list from the session.
         The caller is responsible for parsing out the assistant response.
+
+        This is the SLOW legacy path (spawns opencode.exe per call, ~8.4s
+        overhead). Prefer ``reason()`` / ``_post_message_inline`` — kept as a
+        fallback for callers/servers where the inline path is unavailable.
         """
         session_id = await self.create_session()
         await self._dispatch_subprocess(prompt, session_id, timeout, cancel_token)

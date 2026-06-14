@@ -1,0 +1,80 @@
+to properly assess feasibility, maintainability, and risk, I'd want to see a few specific code sections rather than just the implementation plan.
+
+Most valuable files/snippets:
+
+agent_controller.py
+
+web_do()
+execute_action()
+browse_mode_decision()
+build_decision_prompt()
+call_llm()
+dispatch_skill()
+
+This is where most of the proposed changes land, and it's also where architectural coupling problems would show up.
+
+browser_manager.py
+
+Browser lifecycle initialization
+Page acquisition/release
+Any existing search/query abstractions
+
+The plan introduces search/extract/browser tiers, and I want to see whether those concerns already partially exist.
+
+config.py
+
+BrowserConfig
+load_from_env()
+
+Mostly to verify the proposed config additions fit existing patterns.
+
+main.py
+
+on_message()
+Any browse-routing logic
+
+The biggest architectural risk I see from the plan is that routing becomes split between Discord message handling and browser orchestration. I'd want to inspect that before recommending the change.
+
+Current prompts
+
+The exact prompt used in build_decision_prompt()
+The exact prompt used in browse_mode_decision()
+
+Agent capability often depends more on prompt design than tool count.
+
+Things I'd specifically audit:
+
+Architecture
+Whether Search / Extract / Browser should be separate services or remain tools.
+Whether browse_mode_decision() should return a structured object instead of a string enum.
+Whether web_extract() belongs in agent_controller.py or a dedicated extraction module.
+Agent reliability
+Hallucination risk in tier selection.
+Recovery behavior after failed browser actions.
+Token growth in AX-tree snapshots.
+Prompt injection handling.
+Browser tooling
+Whether snapshot duplicates existing functionality.
+Whether vision actually improves task completion enough to justify screenshot costs.
+Whether console creates security or prompt pollution issues.
+Search layer
+Whether introducing SerpAPI/CSE is worth the maintenance burden.
+Whether search results should be normalized into a common schema.
+Technical debt
+
+The plan looks intentionally lightweight (~350 LOC), but my first concern is that it may increase the size of agent_controller.py, which is already listed at ~1500 lines. I would likely recommend extracting:
+
+search
+extract
+browser tools
+
+into separate modules before adding more capabilities.
+
+If you want a serious engineering audit rather than a surface review, upload:
+
+agent_controller.py
+browser_manager.py
+config.py
+the relevant section of main.py
+
+and I can review the actual implementation against the plan, identify failure modes, estimate complexity more accurately, and point out anything likely to break.
