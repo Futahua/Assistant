@@ -237,6 +237,23 @@ if ($Stop) {
 }
 
 # ---------------------------------------------------------------------------
+# Single-instance guard for -Monitor — MUST be before the Start/Restart block.
+# The watchdog's repeat trigger fires this script every few minutes. Without
+# this early gate, each firing would run the destructive Stop+Start sequence
+# below (taking the WHOLE stack down ~30s) BEFORE reaching the monitor loop's
+# guard. Acquiring the mutex here means a second monitor exits IMMEDIATELY, with
+# no stop+start, so the already-running monitor + stack are never disturbed.
+# ---------------------------------------------------------------------------
+if ($Monitor) {
+    $script:MonitorMutex = New-Object System.Threading.Mutex($false, 'Global\OpenClawStackMonitor')
+    if (-not $script:MonitorMutex.WaitOne(0)) {
+        Write-Output '=== Monitor already running (single-instance) -- exiting without touching the stack. ==='
+        return
+    }
+    # We hold the mutex now; the Monitor block below will NOT re-acquire it.
+}
+
+# ---------------------------------------------------------------------------
 # Start/Restart mode
 # ---------------------------------------------------------------------------
 if ($Bot -eq 'All') {
@@ -332,18 +349,15 @@ Show-Status
 # Monitor mode
 # ---------------------------------------------------------------------------
 if ($Monitor) {
-    # SINGLE-INSTANCE GUARD (critical): without this, every launch of -Monitor
-    # spawns another immortal while($true) loop that never exits. They accumulate
-    # (we found 16 at once), each doing stop+start of the whole stack, all
-    # colliding on the single Discord token -> the restart storm that took the
-    # web UI down. This mutex makes a duplicate monitor exit instantly, so only
-    # ONE monitor can ever run at a time. See restart-storm-root-cause notes.
-    $script:MonitorMutex = New-Object System.Threading.Mutex($false, 'Global\OpenClawStackMonitor')
-    if (-not $script:MonitorMutex.WaitOne(0)) {
-        Write-Output "=== Monitor already running (single-instance guard) -- exiting. ==="
-        return
-    }
+    # Single-instance already enforced at the top (we hold the mutex). A second
+    # monitor exited before the stop+start, so reaching here means we are THE one.
     Write-Output "=== Monitor mode ($Bot): checking every 60s, Ctrl+C to stop ==="
+    # Debounce: only restart the Bridge after it's been down TWO consecutive
+    # checks. A single transient miss -- or the bridge still binding :5000 during
+    # its own legitimate startup (Discord login + Playwright take time) -- must
+    # NOT trigger a restart, or the monitor interrupts the very startup in
+    # progress (the ~90s flicker). Two-strikes = real down, not mid-startup.
+    $bridgeDownStrikes = 0
     while ($true) {
         Start-Sleep -Seconds 60
 
@@ -365,17 +379,26 @@ if ($Monitor) {
                         Wait-PortReady -Port 4099 -MaxWaitSec 15
                     }
                 } elseif ($key -eq 'Bridge') {
-                    # Port-based liveness (:5000) — CommandLine matching is
-                    # unreliable for detached procs and caused duplicate spawns.
-                    if (-not (Test-BridgeHealthy -Port 5000)) {
+                    # Port-based liveness (:5000) with a TWO-STRIKE debounce so a
+                    # still-starting or briefly-blipping bridge isn't needlessly
+                    # restarted (the ~90s flicker). Only restart after 2 in a row.
+                    if (Test-BridgeHealthy -Port 5000) {
+                        $bridgeDownStrikes = 0
+                    } else {
+                        $bridgeDownStrikes++
                         $ts = Get-Date -Format 'HH:mm:ss'
-                        Write-Output "[$ts] $($b.Name) down (:5000 not listening) - restarting..."
-                        # Reap any half-dead worker still holding :5000/:5001 so
-                        # the fresh Bridge can bind cleanly (no duplicate stack).
-                        if (Test-PortListening -Port 5000 -TimeoutMs 800) { Kill-PortProcess -Port 5000 }
-                        if (Test-PortListening -Port 5001 -TimeoutMs 800) { Kill-PortProcess -Port 5001 }
-                        Stop-Bot $b.Name $b.Pattern
-                        Start-Bot $b.Name $b.CmdLine $b.WorkDir
+                        if ($bridgeDownStrikes -lt 2) {
+                            Write-Output "[$ts] $($b.Name) :5000 not listening (strike $bridgeDownStrikes/2) - waiting one more check before restart..."
+                        } else {
+                            Write-Output "[$ts] $($b.Name) down 2 checks in a row - restarting..."
+                            # Reap any half-dead worker holding :5000/:5001 so the
+                            # fresh Bridge can bind cleanly (no duplicate stack).
+                            if (Test-PortListening -Port 5000 -TimeoutMs 800) { Kill-PortProcess -Port 5000 }
+                            if (Test-PortListening -Port 5001 -TimeoutMs 800) { Kill-PortProcess -Port 5001 }
+                            Stop-Bot $b.Name $b.Pattern
+                            Start-Bot $b.Name $b.CmdLine $b.WorkDir
+                            $bridgeDownStrikes = 0
+                        }
                     }
                 } elseif (-not (Test-BotRunning $b.Pattern)) {
                     $ts = Get-Date -Format 'HH:mm:ss'
