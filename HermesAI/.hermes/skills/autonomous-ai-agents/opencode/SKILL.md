@@ -1,15 +1,14 @@
 ---
 name: opencode
-description: "Delegate coding to OpenCode CLI (features, PR review)."
+description: "Delegate coding to OpenCode CLI (features, PR review). Absorbs opencode-windows-relay and opencode-desktop-relay content. Unified guidance for OpenCode on Windows (relay/sidecar pitfalls, desktop relay, Discord bridge)."
 version: 1.4.0
 author: Hermes Agent + user
 license: MIT
 platforms: [linux, macos, windows]
 metadata:
   hermes:
-    tags: [Coding-Agent, OpenCode, Autonomous, Refactoring, Code-Review, Windows, Zen]
-    related_skills: [claude-code, codex, hermes-agent, opencode-windows-relay]
-    depends_on: [opencode-windows-relay]
+    tags: [Coding-Agent, OpenCode, Autonomous, Refactoring, Code-Review, Windows, Zen, relay, sidecar, discord-bridge, desktop-relay]
+    related_skills: [claude-code, codex, hermes-agent]
 ---
 
 # OpenCode CLI
@@ -22,6 +21,93 @@ Use [OpenCode](https://opencode.ai) as an autonomous coding worker orchestrated 
 - You want an external coding agent to implement/refactor/review code
 - You need long-running coding sessions with progress checks
 - You want parallel task execution in isolated workdirs/worktrees
+
+## Windows Relay, Repair Stack, and Desktop Relay
+
+### § Windows Relay — Sidecar / Relay Issues on Windows
+
+When OpenCode on Windows encounters Desktop sidecar collisions or 422 errors on
+free-tier models, consult the **opencode-zen** patches first, then apply the
+stable environment-unset pattern below.
+
+**Required provider patches (run once after `opencode-zen` install):**
+
+1. `plugins/model-providers/opencode-zen/__init__.py` — add an exclusion guard
+   before `_is_deepseek_thinking_model` so that free-tier names
+   (`deepseek-v4-flash-free`, `big-pickle`, etc.) are excluded from the
+   "thinking" branch.
+2. `hermes_cli/models.py` near `normalize_opencode_model_id` — strip these
+   vendor prefixes before slug comparison: `opencode/`, `opencode-zen/`,
+   `zen/`, `go/`, `opencode-go/`.
+
+```bash
+deepseek-v4-flash-free          → False for thinking ✓
+opencode/deepseek-v4-flash-free → deepseek-v4-flash-free ✓
+provider opencode-zen registered with alias opencode ✓
+api-mode resolves to chat_completions ✓
+```
+
+### Stable env-unset pattern (Windows)
+
+Before every manual `opencode run` on Windows, clear the sidecar env vars that
+the Windows Desktop sidecar autodiscovery injects:
+
+```bash
+unset OPENCODE_CLIENT OPENCODE_SERVER_USERNAME OPENCODE_SERVER_PASSWORD \
+      OPENCODE_SERVER_HOST OPENCODE_SERVER_PORT
+opencode run '...' --model opencode/deepseek-v4-flash-free
+```
+
+Hermes already shortcuts this for terminal-spawned runs, but manual shells
+(such as Git Bash) need the full block.
+
+### `opencode run --attach` is fire-and-forget
+
+The CLI sends the prompt and exits without waiting for the model. The response
+is stored server-side. For reliable headless capture, use the REST API (see
+`references/rest-api-polling-pattern.md`).
+
+### Native binary on Windows
+
+The npm-installed `opencode` bin at `%APPDATA%/npm/opencode` is a POSIX shell
+script and **cannot** be run via `asyncio.create_subprocess_exec()` on Windows.
+Use the native `.cmd` wrapper or the platform-specific exe:
+
+- Wrapper: `%APPDATA%/npm/opencode.cmd`
+- Native exe: `%APPDATA%\npm\node_modules\opencode-ai\node_modules\opencode-windows-x64\bin\opencode.exe`
+
+### Discord bridge on Windows (standalone)
+
+A separate `main.py` process in `D:\LapSlop brotherhood\Local\discord-bridge\`
+runs OpenCode for each Discord message, independent of Hermes. Common pitfalls:
+
+| Symptom | Cause | Fix |
+|---------|-------|-----|
+| Silent bot (no reply) | Missing Message Content Intent | Enable in Developer Portal |
+| Bot dies after bash session ends | Git-bash bg process | Use PowerShell `Start-Process` |
+| `.env` not loaded | `load_dotenv()` CWD-dependent | Pass explicit path |
+| `.env` secrets destroyed | Hermes `write_file` mask | Use `sed` or inline Python instead |
+| Token rotation needed | Revoked or expired Discord bot token | Reset in Developer Portal |
+
+For full bridge architecture, trigger-modes, slash commands, startup
+orchestration, and file-based Hermes-to-channel IPC, see `references/discord-bridge.md`.
+
+### Desktop Relay (OpenCode Desktop)
+
+OpenCode Desktop is controlled **exclusively** through the `opencode_relay_prompt`
+tool. Do **not** substitute it with `write_file`, `terminal`, or `patch`.
+The relay writes prompts to `opencode_in.json`, `opencode_action_layer.py`
+dispatches them to the headless server, and results appear in `opencode_out.json`.
+
+Key constraints:
+- The headless server (`opencode serve --port 4099`) and action-layer process
+  must already be running on Windows.
+- Concurrent requests share one queue — requests overwrite each other.
+- Timeout is 300 seconds.
+
+For verification commands and environment requirements, see `references/desktop-relay.md`.
+
+---
 
 ## Prerequisites
 

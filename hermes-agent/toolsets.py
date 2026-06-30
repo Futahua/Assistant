@@ -424,6 +424,7 @@ TOOLSETS = {
         "tools": _HERMES_CORE_TOOLS + [
             "discord",
             "discord_admin",
+            "opencode_relay_prompt",
         ],
         "includes": []
     },

@@ -16,24 +16,24 @@ Write-Output "=== Stopping Discord Bridge Stack ==="
 
 # Stop bridge
 if (Test-Path $BridgePidFile) {
-    $pid = Get-Content $BridgePidFile
+    $TargetPid = Get-Content $BridgePidFile
     try {
-        Stop-Process -Id $pid -Force -ErrorAction Stop
-        Write-Output "Bridge (PID $pid) stopped."
+        Stop-Process -Id $TargetPid -Force -ErrorAction Stop
+        Write-Output "Bridge (PID $TargetPid) stopped."
     } catch {
-        Write-Output "Bridge (PID $pid) not running."
+        Write-Output "Bridge (PID $TargetPid) not running."
     }
     Remove-Item $BridgePidFile -Force -ErrorAction SilentlyContinue
 }
 
 # Stop opencode server
 if (Test-Path $ServerPidFile) {
-    $pid = Get-Content $ServerPidFile
+    $TargetPid = Get-Content $ServerPidFile
     try {
-        Stop-Process -Id $pid -Force -ErrorAction Stop
-        Write-Output "OpenCode server (PID $pid) stopped."
+        Stop-Process -Id $TargetPid -Force -ErrorAction Stop
+        Write-Output "OpenCode server (PID $TargetPid) stopped."
     } catch {
-        Write-Output "OpenCode server (PID $pid) not running."
+        Write-Output "OpenCode server (PID $TargetPid) not running."
     }
     Remove-Item $ServerPidFile -Force -ErrorAction SilentlyContinue
 }

@@ -67,7 +67,58 @@ discord/discord-openclaw/openclaw.log
 discord/state_manager.log
 discord/discord-bridge/start_err.log
 discord/discord-bridge/start_out.log
+discord/discord-bridge/logs/
+**/*.pid
 
 # Temporary / OS files
 .DS_Store
 Thumbs.db
+
+discord/browser_automation/profiles/*
+
+discord/browser_automation/sessions/*.json
+
+discord/browser_automation/screenshots/*.png
+
+discord/browser_automation/session_health.json
+
+# Agent run artifacts (generated at runtime — never source)
+discord/browser_automation/downloads/
+discord/browser_automation/downloads/agent_telemetry.jsonl*
+discord/browser_automation/downloads/agent_traces/
+discord/browser_automation/automation_frames/
+
+# Live per-bot config (contains API keys) — local only, not source
+discord/bot_config.json
+discord/.active_model.json
+
+# Large local binaries / tunnels (download separately, don't commit)
+cloudflared.exe
+*.exe
+
+# Hermes runtime home (.hermes) — state, logs, bus, tokens; not source
+HermesAI/.hermes/bin/
+HermesAI/.hermes/bus/
+HermesAI/.hermes/logs/
+HermesAI/.hermes/webui/auth_tokens.json*
+HermesAI/.hermes/webui/avatars/
+HermesAI/.hermes/desktop-build-stamp.json
+HermesAI/.hermes/hermes-desktop.bat
+HermesAI/.hermes/hermes-agent/
+HermesAI/.hermes/skills/.curator_backups/
+HermesAI/.hermes/skills/.hub/
+
+# Scratch / one-off experiment scripts (prefix _ = throwaway)
+discord/_*.py
+discord/_*.json
+
+# Scratch directories (debug dumps, test scripts, webdo result captures)
+scratch/
+discord/scratch/
+
+# Local data dumps
+discord/*.csv
+*.csv
+
+# Guardian heartbeat (runtime state)
+discord/discord-bridge/guardian_heartbeat.txt

@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>Research Assistant Dashboard</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Lora:ital@0;1&family=Space+Grotesk:wght@500;700&family=DM+Sans:wght@500;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="style.css?v=1.9.4">
+    <link rel="manifest" href="manifest.json">
+    <meta name="theme-color" content="#f0ead8">
+    <script src="https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/highlight.js@11/lib/common.min.js"></script>
+    <link id="hljs-light" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11/styles/github.min.css">
+    <link id="hljs-dark" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11/styles/github-dark.min.css" disabled>
+</head>
+<body>
+    <script>
+        // Inline FOUC theme initialization script
+        (function() {
+            try {
+                const settings = JSON.parse(localStorage.getItem('webui_settings') || '{}');
+                let theme = settings.theme;
+                if (!theme) {
+                    theme = (settings.lightTheme === true) ? 'light' : 'dark';
+                }
+                if (theme === 'dark') {
+                    document.body.classList.add('dark-mode');
+                } else {
+                    document.body.classList.remove('dark-mode');
+                }
+            } catch (e) {}
+        })();
+    </script>
+    <div class="app-container">
+        <!-- Sidebar (History & Sessions) -->
+        <aside class="sidebar collapsed" id="sidebar">
+            <div class="rainbow-strip"></div>
+            <div class="padded-panel-content">
+                <div class="history-list specimen-cards-container" id="history-list" style="flex: 1; overflow-y: auto;">
+                    <!-- History items populated dynamically -->
+                </div>
+
+
+                <!-- Skills the agent LEARNED, awaiting the owner's one-time approval -->
+                <div class="pending-skills-section" id="pending-skills-section" style="padding-top: 12px; margin-top: 12px; border-top: 1.5px solid var(--ink-black); display:none;">
+                    <div class="section-tag">[LEARNED — APPROVE?]</div>
+                    <ul class="pending-skills-list" id="pending-skills-list"></ul>
+                </div>
+
+                <div style="padding-top: 12px; margin-top: auto; border-top: 1.5px solid var(--ink-black);">
+                    <div class="cell-annotation">STORAGE OCCUPIED</div>
+                    <div class="status-gauge-bar" style="margin-top: 4px;">
+                        <div class="status-gauge-fill" id="storage-gauge-fill" style="width: 0%;"></div>
+                    </div>
+                </div>
+            </div>
+        </aside>
+
+        <!-- Main Workspace (Split pane grid on PC) -->
+        <main class="main-workspace">
+            <!-- Top Navbar -->
+            <header class="navbar header-banner">
+                <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open history" style="background:none; border:none; cursor:pointer;">
+                    <svg class="hamburger-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <line x1="3" y1="12" x2="21" y2="12"></line>
+                        <line x1="3" y1="6" x2="21" y2="6"></line>
+                        <line x1="3" y1="18" x2="21" y2="18"></line>
+                    </svg>
+                </button>
+                <button class="icon-btn new-chat-nav-btn" id="new-chat-nav-btn" aria-label="New session" title="New session" style="background:none; border:none; cursor:pointer; font-size:1.5rem; line-height:1; color:var(--text-primary); padding:0 4px;">＋</button>
+                <div class="nav-title stencil-title">
+                    <span id="nav-title-text">RESEARCH_ASSISTANT</span> <span class="stencil-outline" style="color: var(--dusty-rose)">[TRI_AGENT_V3]</span>
+                </div>
+
+                    <button class="icon-btn files-toggle-btn" id="files-toggle-btn" aria-label="Toggle explorer" style="background:none; border:none; cursor:pointer;">
+                        <svg class="folder-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
+                        </svg>
+                    </button>
+                    <button class="icon-btn fullscreen-btn" id="fullscreen-btn" aria-label="Toggle fullscreen" title="Toggle fullscreen" style="background:none; border:none; cursor:pointer; font-size:1.1rem; line-height:1; color:var(--text-primary); padding:0 4px;">⛶</button>
+                    <button class="zine-action-pill" id="theme-toggle" style="font-family:var(--font-mono); font-size:9.5px; font-weight:bold;">SOOT_INK</button>
+                    <span id="header-clock" style="font-family:var(--font-mono); font-size:11px; margin-left:4px;">00:00:00</span>
+                    <span class="neon-dot blinking" id="live-dot" style="margin-left:4px;"></span>
+            </header>
+            
+            <!-- Mobile View Tab Navigation Bar -->
+            <nav class="mobile-tab-nav" id="mobile-tab-nav">
+                <button class="mobile-tab" data-view="archive" aria-label="Archive">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="21 8 21 21 3 21 3 8"></polyline>
+                        <rect x="1" y="3" width="22" height="5"></rect>
+                        <line x1="10" y1="12" x2="14" y2="12"></line>
+                    </svg>
+                    <span class="mobile-tab-text">Archive</span>
+                </button>
+                <button class="mobile-tab active" data-view="workspace" aria-label="Workspace">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                    <span class="mobile-tab-text">Workspace</span>
+                </button>
+
+                <button class="mobile-tab" data-view="diag" aria-label="Diagnostics Profile">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                    </svg>
+                    <span class="mobile-tab-text">Profile</span>
+                </button>
+            </nav>
+
+            <div class="workspace-content">
+                <!-- Chat Panel -->
+                <section class="panel chat-panel" id="chat-panel">
+                    <div class="messages-container" id="messages-container">
+                        <div class="message system-message">
+                            <div class="message-content">
+                                <p>Welcome to the Research Assistant. Query the agent stack below. Generates reports, downloads files, and analyzes financial markets.</p>
+                            </div>
+                        </div>
+                    </div>
+
+
+
+                    <!-- Floating Chat Input -->
+                    <footer class="chat-input-form-block" id="chat-input-container">
+                        <div class="file-badges hidden" id="file-badges"></div>
+                        <form class="chat-input-row" id="chat-input-form" autocomplete="off">
+                            <button class="icon-btn attach-btn" id="attach-btn" type="button" aria-label="Attach files" style="background:none; border:none; padding: 0 14px; cursor:pointer; font-size:1.1rem; border-right:2px solid var(--ink-black);">📎</button>
+                            <input type="file" id="file-input" multiple hidden>
+                            <select id="chat-channel-select" class="chat-channel-select zine-native-select" aria-label="Select channel" data-zine-dropdown="up">
+                                <option value="common">[COMMON]</option>
+                                <option value="gateway">[@MINKOOK]</option>
+                                <option value="openclaw">[@FASHION]</option>
+                                <option value="bridge">[@BRIDGE]</option>
+                            </select>
+                            <textarea class="chat-interactive-input" id="chat-input" placeholder="Ask the agent anything..." rows="1" required></textarea>
+                            <button class="execute-input-btn" id="send-btn" type="submit" aria-label="Send query" title="Send query">EXECUTE</button>
+                        </form>
+                    </footer>
+                </section>
+
+                <!-- Operations Panel (File explorer & Diagnostics) -->
+                <section class="panel ops-panel collapsed" id="ops-panel">
+                    <div class="rainbow-strip"></div>
+                    <div class="padded-panel-content" style="overflow-y:auto; flex:1;">
+
+
+                        <div class="ops-content">
+                            <!-- File explorer moved to the slide-in #file-drawer (opened via folder button) -->
+                        </div>
+
+                        <!-- Bot Network + customization (right rail on desktop, DIAG tab on mobile) -->
+                        <div class="diagnostics-section">
+
+                            <!-- Browser automation viewer: live CDP screencast + single-frame capture -->
+                            <div class="section-tag" style="margin-top: 18px;">[AUTOMATION_VIEWER]</div>
+                            <div class="automation-viewer">
+                                <div class="automation-viewer-frame">
+                                    <span id="automation-viewer-empty" class="automation-viewer-empty">No frame captured yet.</span>
+                                    <img id="automation-viewer-img" alt="Browser automation frame" style="display:none;" />
+                                </div>
+                                <div class="automation-viewer-bar">
+                                    <span id="automation-viewer-status" class="automation-viewer-status">IDLE</span>
+                                    <div class="automation-viewer-actions">
+                                        <button id="screencast-toggle-btn" class="action-trigger-btn" title="Start/stop the live CDP video screencast">▶ LIVE STREAM</button>
+                                        <button id="automation-capture-btn" class="action-trigger-btn" title="Capture a single frame of the active browser page">⧉ CAPTURE</button>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Agent Watch Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-agent-watch">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-agent-watch">
+                                    <span class="section-tag">[AGENT_WATCH]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-agent-watch">
+                                    <div class="watch-container">
+                                        <!-- Left Pane: Live Execution Tree -->
+                                        <div class="watch-left-pane">
+                                            <div class="section-tag">[LIVE_EXECUTION_TREE]</div>
+                                            <div class="watch-tree-scroll">
+                                                <div id="watch-execution-tree" class="watch-execution-tree">
+                                                    <div class="watch-empty-state">No execution events captured yet. Run a Hermes turn to see live observability logs.</div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <!-- Right Pane: Capability Health -->
+                                        <div class="watch-right-pane">
+                                            <div class="section-tag">[CAPABILITY_HEALTH]</div>
+                                            <div class="watch-health-table-container">
+                                                <table class="watch-health-table">
+                                                    <thead>
+                                                        <tr>
+                                                            <th>Capability</th>
+                                                            <th>Status</th>
+                                                            <th>Check Result</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        <tr data-capability="computer_use">
+                                                            <td class="cap-name">computer_use</td>
+                                                            <td><span class="neon-dot online"></span> READY</td>
+                                                            <td class="cap-diag">awaiting self-diagnosis</td>
+                                                        </tr>
+                                                        <tr data-capability="browser">
+                                                            <td class="cap-name">browser</td>
+                                                            <td><span class="neon-dot online"></span> READY</td>
+                                                            <td class="cap-diag">awaiting self-diagnosis</td>
+                                                        </tr>
+                                                        <tr data-capability="spine">
+                                                            <td class="cap-name">spine</td>
+                                                            <td><span class="neon-dot online"></span> READY</td>
+                                                            <td class="cap-diag">awaiting self-diagnosis</td>
+                                                        </tr>
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                            <div class="section-tag" style="margin-top: 15px; margin-bottom: 12px;">[SELF_DIAGNOSIS_LOG]</div>
+                                            <div class="watch-health-log-container" id="watch-health-log" style="flex:1; overflow-y:auto; padding:10px;">
+                                                <div style="opacity:0.6; font-style:italic;">No diagnosis events logged yet.</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Bot Customization Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-bot-customization">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-bot-customization">
+                                    <span class="section-tag">[BOT_CUSTOMIZATION]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-bot-customization">
+                                    <div id="rail-bot-config-editor"></div>
+                                </div>
+                            </div>
+
+                            <!-- Hermes Model Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-hermes-model">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-hermes-model">
+                                    <span class="section-tag">[HERMES_MODEL]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-hermes-model">
+                                    <div class="settings-tab-pane" id="tab-hermesmodel">
+                                        <p style="font-family:var(--font-mono); font-size:11px; opacity:0.75; margin-bottom:12px;">
+                                            Switch the model that drives <strong>Hermes</strong> (the main agent).
+                                            Only providers you hold a working key for are selectable.
+                                        </p>
+                                        <div class="section-tag">[ACTIVE]</div>
+                                        <p id="hermes-active-model" style="font-family:var(--font-mono); font-size:13px; margin:4px 0 16px;">…</p>
+
+                                        <div class="section-tag">[PROVIDER]</div>
+                                        <div id="hermes-provider-list" style="display:flex; flex-direction:column; gap:6px; margin:6px 0 16px;">
+                                            <span style="opacity:0.6; font-size:12px;">loading…</span>
+                                        </div>
+
+                                        <div class="section-tag">[MODEL]</div>
+                                        <select class="settings-input" id="hermes-model-select" style="margin:6px 0 12px; width:100%;" disabled>
+                                            <option value="">— pick a provider first —</option>
+                                        </select>
+                                        <button type="button" class="settings-input" id="hermes-switch-btn" style="cursor:pointer; width:100%; margin-bottom:6px;" disabled>Switch Hermes to this model</button>
+                                        <p id="hermes-switch-status" style="font-family:var(--font-mono); font-size:12px; min-height:16px; margin:0 0 18px;"></p>
+
+                                        <div class="section-tag">[ADD / UPDATE KEY]</div>
+                                        <p style="font-family:var(--font-mono); font-size:11px; opacity:0.7; margin:4px 0 8px;">
+                                            Set an API key for the selected provider. Written to Hermes's .env, masked, never shown back.
+                                        </p>
+                                        <div style="display:flex; gap:8px; align-items:center;">
+                                            <input type="password" class="settings-input" id="hermes-key-input" placeholder="paste API key…" style="flex:1;" autocomplete="off">
+                                            <button type="button" class="settings-input" id="hermes-key-save-btn" style="cursor:pointer; white-space:nowrap;">Save key</button>
+                                        </div>
+                                        <p id="hermes-key-status" style="font-family:var(--font-mono); font-size:12px; min-height:16px; margin:6px 0 0;"></p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- General Settings Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-general">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-general">
+                                    <span class="section-tag">[GENERAL_SETTINGS]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-general">
+                                    <div class="settings-tab-pane" id="tab-general">
+                                        <div class="settings-row">
+                                            <span>Light theme</span>
+                                            <label class="switch">
+                                                <input type="checkbox" id="setting-theme">
+                                                <span class="slider"></span>
+                                            </label>
+                                        </div>
+
+                                        <div class="settings-row">
+                                            <span>Hermes context injection</span>
+                                            <label class="switch">
+                                                <input type="checkbox" id="setting-inject-context">
+                                                <span class="slider"></span>
+                                            </label>
+                                        </div>
+                                        <div class="settings-row settings-col">
+                                            <span>App Display Name</span>
+                                            <input type="text" class="settings-input" id="setting-app-name" placeholder="RESEARCH_ASSISTANT">
+                                        </div>
+
+                                        <div class="settings-row settings-col">
+                                            <span>Hermes rosy overlay intensity <span id="hermes-overlay-opacity-val" style="opacity:0.7; font-family:var(--font-mono); font-size:11px;">40%</span></span>
+                                            <input type="range" id="setting-hermes-overlay" min="0" max="100" step="5" value="40" style="width:100%;">
+                                        </div>
+                                        <div class="settings-row settings-col">
+                                            <span>Hermes overlay image</span>
+                                            <div style="display:flex; gap:8px; align-items:center;">
+                                                <button type="button" class="settings-input" id="hermes-overlay-upload-btn" style="cursor:pointer;">Change overlay…</button>
+                                                <input type="file" id="hermes-overlay-file" accept="image/*" style="display:none;">
+                                                <span id="hermes-overlay-upload-status" style="font-family:var(--font-mono); font-size:11px; opacity:0.7;"></span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- User Profile Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-user-profile">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-user-profile">
+                                    <span class="section-tag">[USER_PROFILE]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-user-profile">
+                                    <div class="settings-tab-pane" id="tab-user">
+                                        <div class="memory-editor" id="memory-editor-USER"></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- System Learnings Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-system-learnings">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-system-learnings">
+                                    <span class="section-tag">[SYSTEM_LEARNINGS]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-system-learnings">
+                                    <div class="settings-tab-pane" id="tab-memory">
+                                        <div class="memory-editor" id="memory-editor-MEMORY"></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Skills Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-skills">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-skills">
+                                    <span class="section-tag">[SKILLS_CATALOG]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-skills">
+                                    <div class="settings-tab-pane" id="tab-skills">
+                                        <input type="search" class="settings-input" id="skills-search" placeholder="Filter skills…">
+                                        <div id="skills-catalog"></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                        </div>
+                    </div>
+                </section>
+            </div>
+        </main>
+        
+        <!-- Status Footer Bar -->
+        <footer class="status-footer-bar">
+            <div class="footer-section">
+                <span class="neon-dot blinking" id="ws-indicator" style="background-color: var(--olive-green);"></span>
+                <span id="ws-status-text">SECURE DIRECTORY CONNECTED</span>
+            </div>
+        </footer>
+    </div>
+
+    <!-- File Explorer Slide-in Drawer: opened by the folder icon in the navbar -->
+    <div id="file-drawer" class="file-drawer" role="dialog" aria-label="File Explorer">
+        <div class="file-drawer-inner">
+            <div class="file-drawer-header">
+                <h2 style="font-family: var(--font-serif); font-weight: 900; margin: 0; font-size: 1.1rem;">File Explorer</h2>
+                <button id="file-drawer-close" class="icon-btn" aria-label="Close file explorer" style="background:none; border:none; font-size:1.1rem; cursor:pointer;">✕</button>
+            </div>
+            <div class="breadcrumbs" id="breadcrumbs">
+                <span class="breadcrumb-item" data-path="">This PC</span>
+            </div>
+            <div class="file-list-container" style="flex:1; overflow-y:auto; margin-top:8px;">
+                <ul class="file-list" id="file-list">
+                    <!-- File list populated dynamically -->
+                </ul>
+            </div>
+        </div>
+    </div>
+    <!-- Drawer backdrop (closes drawer on click) -->
+    <div id="file-drawer-backdrop" class="file-drawer-backdrop"></div>
+
+
+
+    <!-- Stale-asset update banner: surfaced when a new service worker is waiting -->
+    <div class="sw-update-banner hidden" id="sw-update-banner" role="status" aria-live="polite">
+        <span class="sw-update-text">⟳ NEW BUILD READY — top-aligned non-blocking notification toast layout loaded.</span>
+        <div class="sw-update-actions">
+            <button type="button" class="sw-update-reload" id="sw-update-reload">RELOAD NOW</button>
+            <button type="button" class="sw-update-dismiss" id="sw-update-dismiss" aria-label="Dismiss">✕</button>
+        </div>
+    </div>
+
+    <!-- PWA Service Worker Registration + update detection -->
+    <script>
+        if ('serviceWorker' in navigator) {
+            let refreshing = false;
+            // When the new worker takes control (after SKIP_WAITING), reload once.
+            navigator.serviceWorker.addEventListener('controllerchange', () => {
+                if (refreshing) return;
+                refreshing = true;
+                window.location.reload();
+            });
+
+            window.addEventListener('load', () => {
+                navigator.serviceWorker.register('sw.js')
+                    .then(reg => {
+                        const banner = document.getElementById('sw-update-banner');
+                        const reloadBtn = document.getElementById('sw-update-reload');
+                        const dismissBtn = document.getElementById('sw-update-dismiss');
+
+                        function showBanner(worker) {
+                            if (!banner || !worker) return;
+                            banner.classList.remove('hidden');
+                            if (reloadBtn) {
+                                reloadBtn.onclick = () => {
+                                    worker.postMessage({ type: 'SKIP_WAITING' });
+                                    reloadBtn.textContent = 'UPDATING…';
+                                    reloadBtn.disabled = true;
+                                };
+                            }
+                            if (dismissBtn) {
+                                dismissBtn.onclick = () => banner.classList.add('hidden');
+                            }
+                        }
+
+                        // A worker is already waiting (updated on a previous visit).
+                        if (reg.waiting && navigator.serviceWorker.controller) {
+                            showBanner(reg.waiting);
+                        }
+
+                        // A new worker started installing — watch for it to finish.
+                        reg.addEventListener('updatefound', () => {
+                            const newWorker = reg.installing;
+                            if (!newWorker) return;
+                            newWorker.addEventListener('statechange', () => {
+                                if (newWorker.state === 'installed' && navigator.serviceWorker.controller) {
+                                    showBanner(newWorker);
+                                }
+                            });
+                        });
+                    })
+                    .catch(err => console.log('ServiceWorker registration failed', err));
+            });
+        }
+    </script>
+    <script src="app.js?v=1.9.4"></script>
+</body>
+</html>

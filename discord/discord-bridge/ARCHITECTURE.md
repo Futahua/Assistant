@@ -14,6 +14,20 @@
 > If you are reading this to replicate or debug the system, question everything
 > — assume it's wrong until proven right.
 
+## Current Code Audit - Read This First
+
+The current code has moved beyond parts of the older architecture narrative below. The code-verified source of truth is `D:\LapSlop brotherhood\Programs\Assistant\CURRENT-WORKFLOW.md`.
+
+Important current facts:
+
+1. `discord\discord-bridge\start_all.ps1` starts **four** runtime components: Hermes Gateway, RoketPunchaBluu Bridge, OpenClaw, and `discord\desktop_action_layer.py`.
+2. RoketPunchaBluu is no longer only an OpenCode bridge. `main.py` also owns browser LLM commands, Antigravity relay commands, model switching, turn-state commands, attachment handling, and `.hermes_prompt` polling.
+3. Browser automation currently registers `gemini`, `deepseek`, `chatgpt`, and `claude` in `discord\browser_automation\browser_manager.py`.
+4. DeepSeek works through slash commands such as `/login provider:deepseek`, `/verify provider:deepseek`, `/deepseek`, and `/web-llm provider:deepseek`. Some older text-command branches still reject DeepSeek.
+5. Antigravity relay now uses the live `discord\desktop_action_layer.py` process. It polls `antigravity_in.json` every second and drives the Antigravity desktop app through Chromium CDP. It is not a one-minute cron-only relay.
+6. The shared turn-state implementation is `discord\state_manager.py`, with valid turn IDs `user`, `gateway`, `bridge`, and `openclaw`.
+7. Watch `HERMES_HOME`: Bridge/OpenClaw default to the repo-local Hermes home, while some WebUI scripts set `%LOCALAPPDATA%\hermes`.
+
 ## Mission
 
 Your goal: a **personalized, cost-efficient, self-healing Discord AI network**

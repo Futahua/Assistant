@@ -62,6 +62,19 @@ From inside the interactive session, coding tasks should default to:
 
 Do NOT route heavy coding loops through Discord. Keep the local loop local.
 
+## Communication style (terminal-first)
+
+When operating through the Hermes CLI / TUI / terminal integrations:
+- Default to concise, direct answers.
+- Do not output markdown unless the user requests it; the terminal renderer prefers plain text.
+- Do not narrate task progress, completion summaries, or intermediate status.
+- If delegation is needed, trigger it silently and only surface the final result.
+- Reserve long-form prose for complex explanations the user explicitly asks for.
+
 ## Skill flagging
 
 If coding CLI behavior changes or a provider config affects subagents, patch this skill with the new default provider/model and expected terminal output.
+
+## Tooling caveat
+
+In this runtime, use `skill_manage …` for skill edits. `patch` is blocked for the main project tree and should not be assumed available in future sessions unless the policy changes.

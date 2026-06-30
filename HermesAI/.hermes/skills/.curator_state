@@ -1,9 +1,9 @@
 {
-  "last_report_path": null,
-  "last_run_at": "2026-06-02T13:07:38.200986+00:00",
-  "last_run_duration_seconds": null,
-  "last_run_summary": "deferred first run — curator seeded, will run after one interval; use `hermes curator run --dry-run` to preview now",
+  "last_report_path": "D:\\LapSlop brotherhood\\Programs\\Assistant\\HermesAI\\.hermes\\logs\\curator\\20260623-165754",
+  "last_run_at": "2026-06-23T16:57:54.342227+00:00",
+  "last_run_duration_seconds": 615.135202,
+  "last_run_summary": "auto: no changes; llm: Now let me write the final structured summary.\n\n## Curator Pass Summary\n\nI scanned all 76 agent-created/bundled skills, identified 7 consolidation clusters, and executed 11 archives. Here's what was done:\n\n### Clusters Processed\n\n1. **Absor…\narchived 4 skill(s):\n  • debugging-hermes-tui-commands → hermes-agent\n  • plan → writing-plans\n  • python-debugpy → systematic-debugging\n  • webhook-subscriptions → hermes-agent\nfull report: hermes curator status\nkeep an umbrella stable: hermes curator pin hermes-agent",
   "last_run_summary_shown_at": null,
   "paused": false,
-  "run_count": 0
+  "run_count": 3
 }

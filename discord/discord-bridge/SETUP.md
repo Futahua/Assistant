@@ -1,5 +1,28 @@
 # Discord Bridge + OpenCode — Setup & Reference
 
+## Current Code Note
+
+This file still contains useful OpenCode setup details, but the Bridge has gained more responsibilities than this older setup guide originally described. For the current full workflow, see:
+
+```text
+D:\LapSlop brotherhood\Programs\Assistant\CURRENT-WORKFLOW.md
+```
+
+Current Bridge responsibilities:
+
+- OpenCode bridge on local port `4099`
+- browser automation commands for `gemini`, `deepseek`, `chatgpt`, and `claude`
+- Antigravity relay commands through `discord\desktop_action_layer.py`
+- model switching through `/bridge-model`
+- turn-state commands through `/status-turn` and `/reset-turn`
+- `.hermes_prompt` watcher for Hermes-to-Bridge dispatch
+
+The full stack is now started from:
+
+```powershell
+powershell -File "D:\LapSlop brotherhood\Programs\Assistant\discord\discord-bridge\start_all.ps1"
+```
+
 ## Overview
 
 There are **two agents** sharing the same OpenCode headless server:

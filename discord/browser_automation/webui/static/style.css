@@ -1,0 +1,3236 @@
+/* 
+ * DESATURATED RISOGRAPH COLLAGE & BRUTALIST EDITORIAL STYLESHEET
+ * Theme: Vintage Botanical Field Journal & Photocopy Zine (Ink-on-Paper)
+ * Author: Principal Frontend Engineer & UX Architect
+ */
+
+:root {
+  /* --- The Desaturated Palette --- */
+  --canvas-bg: #f0ead8;         /* Warm off-white parchment */
+  --ink-black: #1a1a18;         /* Dark ink black for text, lines, borders */
+  --dusty-rose: #c97b8a;        /* Faded red-brown magenta for user blocks / active markers */
+  --olive-green: #7a8c5e;       /* Muted sage olive for panels */
+  --turmeric-saffron: #d4a853;  /* Faded golden saffron for active tabs & file highlights */
+  --slate-periwinkle: #7b85b0;  /* Cool faded periwinkle for secondary elements & console */
+  --aged-cream: #e8e0cc;        /* Darker, richer paper cream for card bodies */
+  
+  /* --- Derived Component Swatches --- */
+  --card-bg: #e6ddc5;           /* Force card background variable */
+  --input-bg: #fffcef;          /* Pure cozy paper cream */
+  --label-bg: #dfd8c5;          /* Stamped label tab */
+  --dropbox-bg: rgba(232, 224, 204, 0.4);
+  --cell-bg: #e8e0cc;
+  --sidebar-text: #ffffff;
+  --grid-line-color: rgba(26, 26, 24, 0.05);
+  --dot-color: rgba(26, 26, 24, 0.05);
+  --th-bg: rgba(26, 26, 24, 0.08);
+  --subheading-color: #55544e;
+
+  /* --- Desaturated Compatibility Mapping for SVGs/Components --- */
+  --neon-pink: var(--dusty-rose);
+  --neon-lime: var(--olive-green);
+  --neon-yellow: var(--turmeric-saffron);
+  --neon-cyan: var(--slate-periwinkle);
+  --neon-magenta: var(--dusty-rose);
+  --parchment: var(--aged-cream);
+  --ink: var(--ink-black);
+
+  /* --- Compatibility aliases for old system --- */
+  --bg-primary: var(--canvas-bg);
+  --bg-secondary: var(--aged-cream);
+  --bg-tertiary: var(--card-bg);
+  --border-color: var(--ink-black);
+  --text-primary: var(--ink-black);
+  --text-secondary: var(--subheading-color);
+  --accent-glow: var(--dusty-rose);
+  --accent-blue: var(--slate-periwinkle);
+  --accent-purple: var(--dusty-rose);
+  --accent-red: #a84343;
+  --accent-green: var(--olive-green);
+  --font-stack: var(--font-grotesque);
+
+  /* --- Typography Stack --- */
+  --font-serif: 'Playfair Display', 'Lora', Georgia, serif;
+  --font-grotesque: 'Space Grotesk', 'DM Sans', sans-serif;
+  --font-mono: 'JetBrains Mono', 'iA Writer Mono', monospace;
+
+  /* --- Hermes special treatment (rosy overlay) --- */
+  /* Swappable image (upload overwrites the asset) + live-adjustable opacity. */
+  --hermes-overlay-img: url('assets/rosy-overlay.png');
+  --hermes-overlay-opacity: 0.4;
+  
+  /* --- Custom Textures & Grid Accents --- */
+  --paper-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.038'/%3E%3C/svg%3E");
+}
+
+/* --- Tactile Risograph Inverted Dark Mode --- */
+body.dark-mode {
+  --canvas-bg: #1c1c1e;         /* Deep soot/charcoal grey vintage paper */
+  --ink-black: #eee5cf;         /* Light warm cream typeset ink */
+  --dusty-rose: #d68d9c;        /* Slightly lighter rose for contrast on soot */
+  --olive-green: #4f5b3d;       /* Midnight deep olive sage */
+  --turmeric-saffron: #caa14c;  /* Ochre/mustard stamp gold */
+  --slate-periwinkle: #535d82;  /* Shaded periwinkle overlay background */
+  --aged-cream: #28292d;        /* Coaled cardboard interior blocks */
+  
+  /* Derived Component Swatches */
+  --card-bg: #222327;
+  --input-bg: #151516;
+  --label-bg: #323338;
+  --dropbox-bg: rgba(40, 41, 45, 0.4);
+  --cell-bg: #28292d;
+  --sidebar-text: var(--ink-black);
+  --grid-line-color: rgba(238, 229, 207, 0.05);
+  --dot-color: rgba(238, 229, 207, 0.05);
+  --th-bg: rgba(238, 229, 207, 0.08);
+  --subheading-color: #aaa9a2;
+}
+
+/* --- Base Environmental Reset --- */
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  border-radius: 0px !important; /* Force strictly raw, square-jawed brutalist edges */
+  text-shadow: none !important;  /* Strip out all synthetic glow shadows */
+}
+
+/* Specific elements that MUST keep circular shapes */
+circle,
+.thinking-spinner,
+.status-indicator::before {
+  border-radius: 50% !important;
+}
+
+html {
+  /* Lock the document so mobile browser chrome can't scroll-chain the layout
+     upward (topbar vanishing / bottom bar creeping up). */
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body {
+  background-color: var(--canvas-bg);
+  color: var(--ink-black);
+  font-family: var(--font-grotesque);
+  font-size: 13px;
+  line-height: 1.6;
+  letter-spacing: -0.01em;
+  overflow: hidden;
+  overscroll-behavior: none;
+  /* position:fixed + inset:0 pins the body to the visual viewport so it never
+     drifts when the on-screen keyboard or browser toolbars show/hide. */
+  position: fixed;
+  inset: 0;
+  height: 100vh;
+  height: 100dvh;
+  width: 100vw;
+
+  /* Authentic Risograph Double-Grain Texture Overlay */
+  background-image: var(--paper-grain), radial-gradient(var(--dot-color) 1.5px, transparent 0);
+  background-size: auto, 12px 12px;
+}
+
+/* --- Editorial Custom Scrollbars --- */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: var(--canvas-bg);
+  border-left: 2.5px solid var(--ink-black);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--ink-black);
+  border: 1px solid var(--canvas-bg);
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--dusty-rose);
+}
+
+/* --- Layout Architecture (Zine Columns) --- */
+.app-container {
+  display: grid;
+  grid-template-columns: 310px 1fr;
+  grid-template-rows: 1fr 26px;
+  height: 100%;
+  width: 100%;
+  position: relative;
+  overflow: hidden;
+  padding-top: env(safe-area-inset-top, 0px);
+  padding-left: env(safe-area-inset-left, 0px);
+  padding-right: env(safe-area-inset-right, 0px);
+}
+
+@media (max-width: 1200px) {
+  .app-container {
+    grid-template-columns: 270px 1fr;
+  }
+}
+
+/* --- Clean Typeset Header Banner --- */
+.header-banner {
+  background-color: var(--canvas-bg);
+  border-bottom: 2.5px solid var(--ink-black);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 20px;
+  position: relative;
+  z-index: 10;
+  height: 56px;
+}
+
+/* Serif Headline - Stamped look, no strokes or overlays */
+.stencil-title {
+  font-family: var(--font-serif);
+  font-size: 20px;
+  font-weight: 900;
+  color: var(--ink-black);
+  text-transform: none;
+  letter-spacing: -0.03em;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Redefining stencil outlines to match clean typeset ink standards */
+.stencil-outline {
+  color: var(--dusty-rose) !important;
+  -webkit-text-stroke: 0px !important;
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-weight: 700;
+}
+
+/* --- Panel Layouts & Secondary Rails --- */
+.sidebar {
+  grid-column: 1;
+  grid-row: 1;
+  background-color: var(--olive-green); /* Muted warm olive Green panel */
+  border-right: 2.5px solid var(--ink-black);
+  color: var(--sidebar-text);
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.main-workspace {
+  grid-column: 2;
+  grid-row: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  position: relative;
+}
+
+.workspace-content {
+  display: grid;
+  grid-template-columns: 1fr 340px;
+  height: calc(100% - 56px); /* Subtract header height */
+  overflow: hidden;
+  position: relative;
+}
+
+@media (max-width: 1200px) {
+  .workspace-content {
+    grid-template-columns: 1fr 290px;
+  }
+}
+
+.chat-panel {
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--canvas-bg);
+}
+
+.ops-panel {
+  grid-column: 2;
+  width: 340px !important;
+  background-color: var(--canvas-bg);
+  border-left: 2.5px solid var(--ink-black);
+  border-right: none;
+  position: relative;
+  display: flex !important;
+  flex-direction: column;
+  height: 100%;
+  overflow-y: auto;
+  transition: none;
+}
+
+@media (max-width: 1200px) {
+  .ops-panel {
+    width: 290px !important;
+  }
+}
+
+/* Stripe elements along main borders represent folded spine cuts */
+.rainbow-strip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 5px;
+  height: 100%;
+  background: var(--ink-black);
+  opacity: 0.15;
+  z-index: 5;
+}
+
+.padded-panel-content {
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background-image: var(--paper-grain);
+}
+
+/* Section labels styled as crisp stamped classifications */
+.section-tag {
+  background-color: var(--ink-black);
+  color: var(--canvas-bg);
+  font-family: var(--font-mono);
+  font-weight: 700;
+  font-size: 10px;
+  padding: 2px 7px;
+  text-transform: uppercase;
+  align-self: flex-start;
+  margin-bottom: 12px;
+  letter-spacing: 0.05em;
+  box-shadow: 2px 2px 0px var(--dusty-rose); /* Hand-stamp offset shadow */
+}
+
+/* --- Card Architecture (Risograph Index Cards) --- */
+.specimen-cards-container {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+/* Flat index-card style tabs (kraft-paper style colored) */
+.specimen-card {
+  background-color: var(--card-bg); /* Aged kraft paper */
+  color: var(--ink-black);
+  border: 1.5px solid var(--ink-black);
+  padding: 12px;
+  cursor: pointer;
+  position: relative;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+  box-shadow: 2px 2px 0px var(--ink-black);
+}
+
+.specimen-card:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 3.5px 3.5px 0px var(--ink-black);
+}
+
+/* Active index card turns Faded Saffron/Turmeric with thick offset stamp shadow */
+.specimen-card.active {
+  background-color: var(--turmeric-saffron);
+  border: 2px solid var(--ink-black);
+  transform: rotate(-1.2deg); /* Photocopy misalignment effect */
+  box-shadow: 4px 4px 0px var(--ink-black);
+  z-index: 3;
+}
+
+.specimen-card.active .specimen-mono-id {
+  color: var(--ink-black);
+  font-weight: 900;
+}
+
+.specimen-card.active .specimen-subheading {
+  color: rgba(26, 26, 24, 0.75);
+}
+
+.specimen-mono-id {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--dusty-rose);
+}
+
+.specimen-title {
+  font-family: var(--font-serif);
+  font-size: 14px;
+  font-weight: 900;
+  text-transform: none;
+  margin: 3px 0;
+  letter-spacing: -0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.specimen-subheading {
+  font-family: var(--font-grotesque);
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--subheading-color);
+  font-weight: 500;
+}
+
+.neon-dot {
+  width: 7px;
+  height: 7px;
+  background-color: var(--dusty-rose);
+  border-radius: 0px !important; /* Strictly blocky stamps */
+  box-shadow: none !important;
+  display: inline-block;
+}
+
+.neon-dot.online {
+  background-color: var(--olive-green);
+}
+
+.neon-dot.blinking {
+  animation: blink-light 1.5s infinite;
+}
+
+/* --- Live capability registry panel (Task 7) --- */
+.services-status-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+/* Owner consent gate — pending-skill review rows */
+.pending-skills-list { list-style: none; margin: 8px 0 0; padding: 0; }
+.pending-skill-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 6px 0; border-bottom: 1px dashed var(--border-color, var(--ink-black));
+}
+.pending-skill-info { display: flex; flex-direction: column; min-width: 0; }
+.pending-skill-name {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 700;
+  color: var(--ink-black); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pending-skill-desc {
+  font-family: var(--font-mono); font-size: 9.5px; opacity: 0.65;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pending-skill-actions { display: flex; gap: 4px; flex: 0 0 auto; }
+.pending-skill-actions .zine-action-pill { font-size: 9px; padding: 2px 6px; }
+.pending-approve { color: var(--olive-green); }
+.pending-reject { color: var(--dusty-rose); }
+.service-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-black);
+}
+.service-row .service-dot {
+  flex: 0 0 auto;
+}
+.service-row .service-name {
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.service-row .service-meta {
+  flex: 0 0 auto;
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  opacity: 0.6;
+}
+/* An authenticated provider gets a small filled square accent next to its name. */
+.service-row.authed .service-name::after {
+  content: " ◆";
+  color: var(--olive-green);
+}
+.service-row.auth-expired .service-name::after {
+  content: " ◇";
+  color: var(--dusty-rose);
+}
+
+/* --- Center Coordinator Chat Canvas --- */
+.messages-container {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  background-image: var(--paper-grain);
+}
+
+.message {
+  display: flex;
+  gap: 12px;
+  width: 100%;
+  max-width: 820px;
+  animation: fadeIn 0.2s ease;
+}
+
+.message.user-message {
+  align-self: flex-end;
+  max-width: 80%;
+}
+
+.message.agent-message {
+  align-self: flex-start;
+  max-width: 85%;
+  flex-direction: column;
+  gap: 6px;
+}
+
+/* Messaging-app author header above the agent bubble */
+.message-author-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 2px;
+}
+
+.message-author-name {
+  font-family: var(--font-grotesque);
+  font-weight: 700;
+  font-size: 12px;
+  text-transform: none;
+  letter-spacing: -0.01em;
+  color: var(--ink-black);
+}
+
+/* Square zine avatar (image or monogram fallback) */
+.bot-avatar {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border: 1.8px solid var(--ink-black);
+  box-shadow: 1.5px 1.5px 0px var(--ink-black);
+  background-color: var(--turmeric-saffron);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  position: relative;
+}
+
+.bot-avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.bot-avatar-initial {
+  font-family: var(--font-serif);
+  font-weight: 900;
+  font-size: 14px;
+  color: var(--ink-black);
+  line-height: 1;
+}
+
+/* Per-bot monogram tint */
+.bot-avatar-gateway { background-color: var(--dusty-rose); }
+.bot-avatar-openclaw { background-color: var(--slate-periwinkle); }
+.bot-avatar-bridge { background-color: var(--olive-green); }
+
+.bot-avatar-lg {
+  width: 54px;
+  height: 54px;
+  box-shadow: 2.5px 2.5px 0px var(--ink-black);
+}
+
+.bot-avatar-lg .bot-avatar-initial {
+  font-size: 26px;
+}
+
+/* Typing indicator (three bouncing ink dots) while the answer streams */
+.agent-typing-indicator {
+  display: flex;
+  gap: 5px;
+  padding: 4px 0 2px;
+}
+
+.agent-typing-indicator span {
+  width: 7px;
+  height: 7px;
+  background-color: var(--ink-black);
+  display: inline-block;
+  animation: typingBounce 1s infinite ease-in-out;
+}
+
+.agent-typing-indicator span:nth-child(2) { animation-delay: 0.15s; }
+.agent-typing-indicator span:nth-child(3) { animation-delay: 0.3s; }
+
+@keyframes typingBounce {
+  0%, 80%, 100% { transform: translateY(0); opacity: 0.4; }
+  40% { transform: translateY(-4px); opacity: 1; }
+}
+
+.message.system-message {
+  align-self: center;
+  max-width: 90%;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+.message.system-message .message-content {
+  border: 1.5px dashed var(--ink-black);
+  padding: 10px;
+  background-color: var(--card-bg);
+  color: var(--ink-black) !important;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-transform: uppercase;
+  margin-bottom: 10px;
+  width: 100%;
+}
+
+.message.system-message .message-content p {
+  color: var(--ink-black) !important;
+  margin: 0;
+}
+
+/* User Bubble: SIMPLE clean bevel — one soft highlight top-left, one soft shadow bottom-right.
+   No chunky ridge, no cast shadow. Light mode = light rose; dark mode overridden below to a
+   darker muted rose so it doesn't glare on the near-black background. Text colors are explicit
+   (NOT var(--ink-black), which flips to cream in dark mode → light-on-light). */
+.message-bubble-user {
+  background-color: #f2d4dd;
+  color: #3a2a2f;
+  padding: 14px 18px;
+  flex-grow: 1;
+  position: relative;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.7),
+    inset -1px -1px 0 rgba(123, 60, 75, 0.28);
+  font-family: var(--font-serif);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* Dark mode: muted deep rose so the bubble doesn't burn against the soot background,
+   with light text. Contrast #f3e3e8 on #6e4651 ≈ 6.6:1 (passes AA). */
+body.dark-mode .message-bubble-user {
+  background-color: #6e4651;
+  color: #f3e3e8;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.14),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.30);
+}
+
+/* Agent Bubble: Aged cream cardboard, slightly rotated, thick offset black shadow */
+.message-bubble-agent {
+  background-color: var(--aged-cream);
+  color: var(--ink-black);
+  border: 2px solid var(--ink-black);
+  transform: rotate(-0.8deg); /* Vintage cut out misalignment */
+  box-shadow: 4px 4px 0px var(--ink-black);
+  padding: 20px;
+  flex-grow: 1;
+  position: relative;
+  background-image: var(--paper-grain);
+}
+
+.botanical-header-card {
+  font-family: var(--font-grotesque);
+  font-size: 9px;
+  font-weight: 700;
+  color: var(--ink-black);
+  opacity: 0.6;
+  border-bottom: 1.5px dashed var(--ink-black);
+  padding-bottom: 7px;
+  margin-bottom: 14px;
+  display: flex;
+  justify-content: space-between;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.botanical-body-serif {
+  font-family: var(--font-serif);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.botanical-body-serif p {
+  margin-bottom: 12px;
+}
+
+/* Botanical Data Tables: Structured library grid */
+.botanical-body-serif table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 16px 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.botanical-body-serif th, 
+.botanical-body-serif td {
+  border: 1.5px solid var(--ink-black);
+  padding: 6px 8px;
+  text-align: left;
+}
+
+.botanical-body-serif th {
+  background-color: var(--th-bg);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.botanical-body-serif blockquote {
+  border-left: 3px solid var(--dusty-rose);
+  padding-left: 12px;
+  margin: 12px 0;
+  font-style: italic;
+  color: var(--subheading-color);
+}
+
+.botanical-body-serif pre {
+  background: var(--input-bg);
+  border: 1.5px solid var(--ink-black);
+  padding: 12px;
+  overflow: auto;
+  margin: 12px 0;
+  position: relative;
+}
+
+body.dark-mode .botanical-body-serif pre {
+  background: #151516;
+}
+
+.botanical-body-serif code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.botanical-body-serif :not(pre) > code {
+  background-color: var(--label-bg);
+  padding: 2px 5px;
+  border: 1px solid var(--ink-black);
+  font-size: 10.5px;
+}
+
+/* Black-blocks zine buttons with Dusty Rose reveals on hover */
+.zine-action-pill {
+  background-color: var(--ink-black);
+  color: var(--canvas-bg);
+  border: 1.5px solid var(--ink-black);
+  padding: 4px 10px;
+  font-family: var(--font-grotesque);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  cursor: pointer;
+  position: relative;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.zine-action-pill:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: 2px 2px 0px var(--dusty-rose);
+}
+
+/* --- Console Thinking Display (Slate Periwinkle Backdrop) --- */
+.thinking-block {
+  background-color: var(--slate-periwinkle);
+  border: 2px solid var(--ink-black);
+  padding: 12px;
+  position: relative;
+  box-shadow: 3px 3px 0px var(--ink-black);
+  margin-bottom: 12px;
+  width: 100%;
+}
+
+/* The reasoning block now ALWAYS shows a small collapsed chip (the affordance
+   to expand). The full analysis panel is hidden until .analysis-open. Clicking
+   the chip toggles it inline — no more hidden right-click menu.
+   Deep runs (multi-step) start .analysis-open; shallow ones stay a chip. */
+.thinking-container-wrapper {
+  display: block;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+/* Collapsed: hide the heavy panel, show only the chip line. */
+.thinking-container-wrapper:not(.analysis-open) .thinking-details {
+  display: none;
+}
+.thinking-container-wrapper:not(.analysis-open) .thinking-analysis-panel {
+  background: transparent;
+  border: 1px solid var(--ink-black);
+  box-shadow: none;
+  padding: 3px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  opacity: 0.8;
+  animation: none;
+}
+.thinking-container-wrapper:not(.analysis-open) .thinking-title-bar {
+  border: none;
+  padding: 0;
+  margin: 0;
+  font-size: 10px;
+}
+/* Collapsed: show ONLY the short "Expand" label (no wall of text). */
+.thinking-collapsed-label { display: inline-flex; align-items: center; gap: 5px; }
+.thinking-collapsed-label::after { content: " ▸"; opacity: 0.6; }
+
+.thinking-container-wrapper.analysis-open {
+  display: block;
+  margin-bottom: 12px;
+}
+/* Expanded: drop the title bar entirely — show ONLY the reasoning + actions. */
+.thinking-container-wrapper.analysis-open .thinking-title-bar { display: none; }
+
+.thinking-analysis-panel {
+  background-color: var(--slate-periwinkle);
+  border: 2px solid var(--ink-black);
+  box-shadow: 3px 3px 0px var(--ink-black);
+  padding: 12px;
+  animation: zineDropIn 0.12s ease;
+}
+
+.thinking-status-pill {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  background-color: var(--ink-black);
+  color: var(--canvas-bg);
+  padding: 1px 6px;
+  text-transform: none;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 55%;
+}
+
+.thinking-title-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-grotesque);
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--ink-black);
+  border-bottom: 1.5px solid var(--ink-black);
+  padding-bottom: 5px;
+  margin-bottom: 8px;
+  text-transform: uppercase;
+}
+
+.thinking-logs-console {
+  font-family: var(--font-mono);
+  color: var(--ink-black); /* Crisp dark typewriter text */
+  font-size: 10.5px;
+  line-height: 1.5;
+  height: 90px;
+  overflow-y: auto;
+}
+
+.console-entry {
+  display: flex;
+  gap: 6px;
+  opacity: 0.85;
+}
+
+.console-prompt {
+  color: var(--canvas-bg);
+  font-weight: 700;
+}
+
+/* --- Split Footer chat input block --- */
+.chat-input-form-block {
+  padding: 16px 24px;
+  background-color: var(--canvas-bg);
+  border-top: 2.5px solid var(--ink-black);
+  z-index: 10;
+}
+
+.chat-input-row {
+  display: flex;
+  background-color: var(--canvas-bg);
+  border: 2px solid var(--ink-black);
+  box-shadow: 3px 3px 0px var(--ink-black);
+}
+
+.chat-input-label {
+  background-color: var(--label-bg); /* Slightly darker folder band */
+  color: var(--ink-black);
+  padding: 0 16px;
+  font-family: var(--font-grotesque);
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  text-transform: uppercase;
+  font-size: 11px;
+  border-right: 2px solid var(--ink-black);
+}
+
+.chat-channel-select {
+  background-color: var(--label-bg);
+  color: var(--ink-black);
+  padding: 0 16px;
+  font-family: var(--font-grotesque);
+  font-weight: 700;
+  display: inline-block;
+  text-transform: uppercase;
+  font-size: 11px;
+  border: none;
+  border-right: 2px solid var(--ink-black);
+  outline: none;
+  cursor: pointer;
+  align-self: stretch;
+  background-image: url("data:image/svg+xml;utf8,<svg fill='%231a1a18' height='10' viewBox='0 0 24 24' width='10' xmlns='http://www.w3.org/2000/svg'><path d='M7 10l5 5 5-5z'/></svg>");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  padding-right: 20px;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.dark-mode .chat-channel-select {
+  background-image: url("data:image/svg+xml;utf8,<svg fill='%23eee5cf' height='10' viewBox='0 0 24 24' width='10' xmlns='http://www.w3.org/2000/svg'><path d='M7 10l5 5 5-5z'/></svg>");
+}
+
+/* ====================================================================== */
+/* CUSTOM ZINE DROPDOWN PICKER — brutalist parchment overlay select       */
+/* ====================================================================== */
+
+/* Native <select> stays in the DOM as the value source of truth, hidden. */
+.zine-select-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+  pointer-events: none !important;
+}
+
+.zine-dropdown {
+  display: inline-flex;
+  align-self: stretch;
+  position: relative;
+}
+
+/* Trigger button — mirrors the old channel-select chrome (folder band look) */
+.zine-dropdown-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  align-self: stretch;
+  background-color: var(--label-bg);
+  color: var(--ink-black);
+  border: none;
+  border-right: 2px solid var(--ink-black);
+  padding: 0 12px;
+  font-family: var(--font-grotesque);
+  font-weight: 700;
+  text-transform: uppercase;
+  font-size: 11px;
+  cursor: pointer;
+  outline: none;
+  white-space: nowrap;
+  transition: background-color 0.1s ease;
+}
+
+.zine-dropdown-trigger:hover,
+.zine-dropdown-trigger.open {
+  background-color: var(--turmeric-saffron);
+}
+
+.zine-dropdown-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.zine-dropdown-caret {
+  font-size: 9px;
+  line-height: 1;
+  transition: transform 0.12s ease;
+  opacity: 0.8;
+  margin-left: auto; /* Push caret to the right */
+}
+
+.zine-dropdown-trigger.open .zine-dropdown-caret {
+  transform: rotate(180deg);
+}
+
+/* Small PFP overrides inside select dropdowns */
+.bot-avatar.select-avatar {
+  width: 18px !important;
+  height: 18px !important;
+  border-width: 1px !important;
+  box-shadow: none !important;
+  margin: 0 !important;
+}
+
+.bot-avatar.select-avatar .bot-avatar-initial {
+  font-size: 9px !important;
+}
+
+/* Overlay menu — parchment card, thick soot border, offset stamp shadow */
+.zine-dropdown-menu {
+  background-color: var(--aged-cream);
+  border: 2px solid var(--ink-black);
+  box-shadow: 4px 4px 0px var(--ink-black);
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  max-height: 50vh;
+  overflow-y: auto;
+  background-image: var(--paper-grain);
+  animation: zineDropIn 0.1s ease;
+}
+
+.zine-dropdown-menu.drop-up {
+  box-shadow: 4px -4px 0px var(--ink-black);
+}
+
+@keyframes zineDropIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.zine-dropdown-item {
+  background: none;
+  border: none;
+  border-bottom: 1.5px solid var(--ink-black);
+  color: var(--ink-black);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  padding: 9px 12px;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+  min-height: 40px;
+  display: flex;
+  align-items: center;
+  position: relative;
+}
+
+.zine-dropdown-item:last-child {
+  border-bottom: none;
+}
+
+.zine-dropdown-item:hover:not(:disabled) {
+  background-color: var(--turmeric-saffron);
+  transform: translateX(2px);
+}
+
+.zine-dropdown-item.selected {
+  background-color: var(--dusty-rose);
+  color: var(--ink-black);
+}
+
+.zine-dropdown-item.selected::after {
+  content: "◀";
+  position: absolute;
+  right: 10px;
+  font-size: 8px;
+}
+
+.zine-dropdown-item:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* ====================================================================== */
+/* @MENTION AUTOCOMPLETE — bot handle picker above the chat input         */
+/* ====================================================================== */
+.mention-autocomplete {
+  background-color: var(--aged-cream);
+  border: 2px solid var(--ink-black);
+  box-shadow: 4px -4px 0px var(--ink-black);
+  z-index: 1300;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  max-height: 50vh;
+  overflow-y: auto;
+  background-image: var(--paper-grain);
+  animation: zineDropIn 0.1s ease;
+}
+
+.mention-item {
+  background: none;
+  border: none;
+  border-bottom: 1.5px solid var(--ink-black);
+  color: var(--ink-black);
+  text-align: left;
+  cursor: pointer;
+  padding: 9px 12px;
+  min-height: 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mention-item:last-child {
+  border-bottom: none;
+}
+
+.mention-item.active,
+.mention-item:hover {
+  background-color: var(--turmeric-saffron);
+}
+
+.mention-handle {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ink-black);
+}
+
+.mention-name {
+  font-family: var(--font-grotesque);
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--dusty-rose);
+  font-weight: 700;
+}
+
+.chat-interactive-input {
+  flex: 1;
+  background-color: var(--input-bg); /* Pure paper creamy white */
+  border: none;
+  font-family: var(--font-mono);
+  color: var(--ink-black);
+  padding: 12px 12px;
+  font-size: 13.5px;
+  min-height: 44px;
+  max-height: 140px;
+  line-height: 20px;
+  outline: none;
+  resize: none;
+  box-sizing: border-box;
+  overflow-y: auto;
+}
+
+.chat-interactive-input::placeholder {
+  color: var(--ink-black);
+  opacity: 0.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Execute Button: Flat ink black with white typeset */
+.execute-input-btn {
+  background-color: var(--ink-black);
+  color: var(--canvas-bg);
+  border: none;
+  border-left: 2px solid var(--ink-black);
+  padding: 0 24px;
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.execute-input-btn:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: -2px 2px 0px var(--dusty-rose); /* rose shadow offset on hover */
+}
+
+.execute-input-btn:active {
+  background-color: var(--olive-green);
+}
+
+/* Merged dual-state executor button (running/halt) */
+.execute-input-btn.stop-active {
+  background-color: var(--dusty-rose) !important;
+  color: var(--ink-black) !important;
+  font-family: var(--font-mono) !important;
+  font-style: normal !important;
+}
+
+/* --- Vector Botanical Field Sketch Canvas --- */
+.blueprint-sketch-wrapper {
+  background-color: var(--card-bg); /* Matching cozy card tabs background */
+  border: 1.8px solid var(--ink-black);
+  height: 236px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  margin-top: 10px;
+  box-shadow: 2px 2px 0px var(--ink-black);
+}
+
+/* Interactive specimen art canvas (tap to mutate the botanical drawing) */
+.art-canvas-wrapper {
+  background-color: var(--card-bg);
+  border: 1.8px solid var(--ink-black);
+  height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  overflow: hidden;
+  margin-top: 10px;
+  box-shadow: 2px 2px 0px var(--ink-black);
+  cursor: pointer;
+  transition: box-shadow 0.1s ease, transform 0.1s ease;
+}
+
+.art-canvas-wrapper:hover {
+  box-shadow: 3.5px 3.5px 0px var(--dusty-rose);
+}
+
+.art-canvas-wrapper:active {
+  transform: translate(1px, 1px);
+}
+
+.art-canvas-wrapper.art-pulse .plant-vector-graphic {
+  animation: artGrow 0.4s ease;
+}
+
+@keyframes artGrow {
+  0% { transform: scale(0.85) rotate(-3deg); opacity: 0.5; }
+  100% { transform: scale(1) rotate(0); opacity: 1; }
+}
+
+.art-canvas-tag {
+  position: absolute;
+  text-transform: uppercase;
+  font-size: 8px;
+  font-family: var(--font-mono);
+  border: 1px solid var(--ink-black);
+  padding: 2px 4px;
+  background: var(--bg-secondary);
+}
+
+.art-canvas-tag-bl { bottom: 8px; left: 8px; }
+.art-canvas-tag-tr { top: 8px; right: 8px; color: var(--dusty-rose); }
+
+.sketch-grid-lines {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background-image: 
+    linear-gradient(var(--grid-line-color) 1px, transparent 1px),
+    linear-gradient(90deg, var(--grid-line-color) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.sketch-circle-alignment {
+  width: 154px;
+  height: 154px;
+  border: 1px dashed var(--ink-black);
+  opacity: 0.3;
+  border-radius: 50% !important; /* Circles allowed */
+  position: absolute;
+}
+
+/* Styled vintage/faded botany line draw rendering */
+.plant-vector-graphic {
+  position: relative;
+  z-index: 2;
+  width: 130px;
+  height: 130px;
+  filter: sepia(0.35) drop-shadow(0px 0px 1px rgba(26,26,24,0.1));
+}
+
+/* --- Metadata Metric Bento Cells --- */
+.meta-matrix-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.meta-bento-cell {
+  background-color: var(--cell-bg);
+  border: 1.5px solid var(--ink-black);
+  padding: 10px;
+  position: relative;
+  box-shadow: 1.5px 1.5px 0px var(--ink-black);
+}
+
+.meta-bento-cell:hover {
+  border-color: var(--dusty-rose);
+}
+
+.cell-annotation {
+  font-family: var(--font-grotesque);
+  font-size: 9px;
+  color: var(--ink-black);
+  opacity: 0.5;
+  text-transform: uppercase;
+  margin-bottom: 2px;
+  font-weight: 700;
+}
+
+.cell-value {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--ink-black);
+}
+
+/* Highlighting values as desaturated print stamps */
+.cell-value.highlight-cyan {
+  color: var(--slate-periwinkle);
+}
+
+.cell-value.highlight-lime {
+  color: var(--olive-green);
+}
+
+.cell-value.highlight-yellow {
+  color: var(--turmeric-saffron);
+}
+
+/* --- Muted Saffron/Turmeric status indicator gauge --- */
+.status-gauge-bar {
+  background-color: var(--card-bg);
+  height: 10px;
+  border: 1.5px solid var(--ink-black);
+  margin-top: 6px;
+  position: relative;
+}
+
+.status-gauge-fill {
+  background-color: var(--turmeric-saffron); /* saffron status bar fill */
+  height: 100%;
+  width: 65%;
+  transition: width 0.4s ease;
+}
+
+/* --- Manual specimen uploader --- */
+.punk-drop-box {
+  border: 1.5px dashed var(--ink-black);
+  background-color: var(--dropbox-bg);
+  margin-top: 14px;
+  padding: 18px;
+  text-align: center;
+  cursor: pointer;
+  transition: background-color 0.1s ease;
+}
+
+.punk-drop-box:hover {
+  background-color: rgba(201, 123, 138, 0.08); /* slight dusty rose hint */
+  border-style: solid;
+}
+
+.punk-drop-title {
+  font-family: var(--font-grotesque);
+  font-weight: 850;
+  text-transform: uppercase;
+  font-size: 10.5px;
+  color: var(--ink-black);
+}
+
+.punk-drop-sub {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--ink-black);
+  opacity: 0.6;
+  text-transform: uppercase;
+  margin-top: 2px;
+}
+
+/* --- Static Bottom Navigation Status Bar --- */
+.status-footer-bar {
+  grid-column: 1 / -1;
+  background-color: var(--canvas-bg);
+  border-top: 2.5px solid var(--ink-black);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 16px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  color: var(--ink-black);
+  opacity: 0.6;
+  text-transform: uppercase;
+  white-space: nowrap;
+  font-weight: 700;
+  z-index: 10;
+  height: 26px;
+}
+
+.footer-section {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+#retro-neon-toast {
+  position: fixed;
+  top: 20px;
+  bottom: auto;
+  left: 50%;
+  transform: translateX(-50%);
+  background-color: var(--turmeric-saffron) !important;
+  color: var(--ink-black) !important;
+  border: 1.8px solid var(--ink-black) !important;
+  padding: 8px 18px !important;
+  font-family: var(--font-mono) !important;
+  font-weight: bold !important;
+  font-size: 11.5px !important;
+  text-transform: uppercase !important;
+  box-shadow: 3px 3px 0px var(--ink-black) !important;
+  z-index: 9999 !important;
+  border-radius: 0px !important;
+}
+
+/* --- Settings overlay & tabbed dashboard --- */
+.settings-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(4px);
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+
+.settings-panel {
+  background: var(--aged-cream);
+  border: 2.5px solid var(--ink-black);
+  width: min(640px, 100%) !important;
+  max-height: 90dvh !important;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  box-shadow: 5px 5px 0px var(--ink-black);
+}
+
+.settings-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14px 20px;
+  border-bottom: 2px solid var(--ink-black);
+  background-color: var(--canvas-bg);
+}
+
+.settings-header h2 {
+  font-family: var(--font-serif);
+  font-size: 1.3rem;
+  font-weight: 900;
+}
+
+.settings-tabs {
+  display: flex;
+  gap: 4px;
+  border-bottom: 2px solid var(--ink-black);
+  padding: 8px 16px 0 16px;
+  overflow-x: auto;
+  background: var(--canvas-bg);
+}
+
+.settings-tab {
+  background: var(--aged-cream);
+  border: 1.5px solid var(--ink-black);
+  border-bottom: none;
+  padding: 8px 14px;
+  color: var(--ink-black);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.settings-tab.active {
+  background: var(--turmeric-saffron);
+  font-weight: 900;
+  border-width: 2px;
+  transform: translateY(-1px);
+}
+
+.settings-tab-pane {
+  display: block;
+}
+
+.settings-body {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  background-image: var(--paper-grain);
+}
+
+.settings-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  min-height: 44px;
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.settings-row.settings-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.settings-input {
+  background: var(--input-bg);
+  border: 1.5px solid var(--ink-black);
+  color: var(--ink-black);
+  padding: 10px 12px;
+  font-size: 12px;
+  font-family: var(--font-mono);
+  outline: none;
+}
+
+.settings-input:focus {
+  border-color: var(--dusty-rose);
+}
+
+.memory-block-card {
+  border: 1.5px solid var(--ink-black) !important;
+  background-color: var(--card-bg) !important;
+  padding: 16px !important;
+  margin-bottom: 12px;
+  box-shadow: 2px 2px 0px var(--ink-black);
+}
+
+.memory-block-card:hover {
+  border-color: var(--dusty-rose) !important;
+}
+
+.skill-doc-body {
+  background-color: var(--input-bg) ;
+  border: 1.5px dashed var(--ink-black) ;
+  padding: 16px ;
+  margin-top: 10px;
+  font-family: var(--font-grotesque) ;
+  overflow-x: auto;
+}
+
+/* Research Mode Switch Toggle */
+.toggle-container {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-black);
+  user-select: none;
+  font-weight: bold;
+}
+
+.switch {
+  position: relative;
+  display: inline-block;
+  width: 38px;
+  height: 20px;
+}
+
+.switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+}
+
+.slider {
+  position: absolute;
+  cursor: pointer;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background-color: var(--card-bg);
+  border: 2px solid var(--ink-black);
+  transition: .15s;
+}
+
+.slider:before {
+  position: absolute;
+  content: "";
+  height: 10px;
+  width: 10px;
+  left: 3px;
+  bottom: 3px;
+  background-color: var(--ink-black);
+  transition: .15s;
+}
+
+input:checked + .slider {
+  background-color: var(--turmeric-saffron);
+}
+
+input:checked + .slider:before {
+  transform: translateX(18px);
+  background-color: var(--ink-black);
+}
+
+/* --- Inline download cards for files --- */
+.file-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.file-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: var(--card-bg);
+  border: 1.5px solid var(--ink-black);
+  padding: 8px 12px;
+  box-shadow: 2px 2px 0px var(--ink-black);
+}
+
+.file-card-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-card-download {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  background: var(--ink-black);
+  color: var(--canvas-bg);
+  border: 1.5px solid var(--ink-black);
+  text-decoration: none;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.file-card-download:hover {
+  background: var(--dusty-rose);
+  color: var(--ink-black);
+}
+
+.file-card-preview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  background: transparent;
+  color: var(--ink-black);
+  border: 1.5px solid var(--ink-black);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.file-card-preview:hover {
+  background: var(--dusty-rose);
+  color: var(--ink-black);
+}
+
+/* Breadcrumbs in file explorer */
+.breadcrumbs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  margin-bottom: 10px;
+  text-transform: uppercase;
+  font-weight: bold;
+  /* The empty area is clickable to paste an absolute path — hint with a text
+     caret and a little breathing room so there's somewhere to click. */
+  cursor: text;
+  min-height: 18px;
+  padding: 2px 0;
+}
+
+.breadcrumb-item {
+  color: var(--dusty-rose);
+  cursor: pointer;
+}
+
+.breadcrumb-item:not(:last-child)::after {
+  content: " >";
+  color: var(--ink-black);
+  padding-left: 4px;
+}
+
+/* Paste-to-navigate input shown when the breadcrumb bar's empty area is clicked */
+.breadcrumb-path-input {
+  flex: 1 1 100%;
+  min-width: 0;
+  background-color: var(--input-bg, var(--card-bg));
+  border: 1.5px solid var(--ink-black);
+  color: var(--ink-black);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  outline: none;
+  text-transform: none;
+  font-weight: normal;
+}
+
+.breadcrumb-path-input:focus {
+  box-shadow: 2px 2px 0 var(--turmeric-saffron);
+}
+
+.file-list-container {
+  background-color: var(--card-bg);
+  border: 1.8px solid var(--ink-black);
+  box-shadow: 2px 2px 0px var(--ink-black);
+}
+
+.file-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 8px 12px;
+  border-bottom: 1.5px solid var(--ink-black);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.file-item:last-child {
+  border-bottom: none;
+}
+
+.file-item:hover {
+  background-color: var(--turmeric-saffron);
+}
+
+.file-item-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.file-action-btn {
+  background: none;
+  border: none;
+  color: var(--dusty-rose);
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: bold;
+  text-transform: uppercase;
+}
+
+.file-action-btn:hover {
+  text-decoration: underline;
+}
+
+.icon-btn {
+  background: none;
+  border: none;
+  color: var(--ink-black);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  transition: transform 0.1s ease;
+}
+
+.icon-btn:hover {
+  transform: scale(1.1);
+}
+
+.scaffolding-chips {
+  padding: 8px 16px;
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+
+.chip {
+  background-color: var(--card-bg);
+  border: 1.5px solid var(--ink-black);
+  color: var(--ink-black);
+  padding: 6px 12px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 1.5px 1.5px 0px var(--ink-black);
+  min-height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* Narrow viewports: compress the header banner so it never overflows.
+   At 375px the full title (399px) + actions (290px) cannot fit. */
+@media (max-width: 600px) {
+  #header-clock,
+  #live-dot,
+  .stencil-outline,
+  .toggle-label {
+    display: none !important;
+  }
+
+  .header-banner {
+    padding: 0 10px;
+  }
+
+  .nav-title {
+    font-size: 14px;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    display: block;
+  }
+
+  .nav-actions {
+    gap: 6px !important;
+    flex-shrink: 0;
+  }
+
+  #theme-toggle {
+    padding: 4px 8px;
+  }
+}
+
+/* Skill catalog cards: badge row + collapsible documentation */
+.skill-card-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.skill-category-badge {
+  background-color: var(--ink-black);
+  color: var(--canvas-bg);
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: 700;
+  padding: 2px 6px;
+  text-transform: uppercase;
+}
+
+.skill-version {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  opacity: 0.65;
+}
+
+.skill-description {
+  font-family: var(--font-grotesque);
+  font-size: 11px;
+  margin-top: 4px;
+  color: var(--subheading-color);
+}
+
+.skill-doc-body {
+  margin-top: 10px;
+  border-top: 1.5px dashed var(--ink-black);
+  padding-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  max-height: 320px;
+  overflow-y: auto;
+}
+
+/* Bus log entries in the Bot Network tab */
+.bus-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 10px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.bus-log-entry {
+  border: 1.5px solid var(--ink-black);
+  background-color: var(--cell-bg);
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  box-shadow: 1.5px 1.5px 0px var(--ink-black);
+}
+
+.bus-log-entry .bus-route {
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.bus-log-entry .bus-status-done { color: var(--olive-green); }
+.bus-log-entry .bus-status-error { color: var(--dusty-rose); }
+.bus-log-entry .bus-status-busy { color: var(--turmeric-saffron); }
+
+/* ====================================================================== */
+/* DEEP BOT CUSTOMIZATION EDITOR — per-bot model/provider config cards     */
+/* ====================================================================== */
+#bot-config-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  margin-top: 10px;
+}
+
+.bot-config-card {
+  background-color: var(--card-bg);
+  border: 2px solid var(--ink-black);
+  box-shadow: 3px 3px 0px var(--ink-black);
+  padding: 14px;
+  background-image: var(--paper-grain);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bot-config-head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border-bottom: 1.5px dashed var(--ink-black);
+  padding-bottom: 8px;
+}
+
+.bot-config-name {
+  font-family: var(--font-serif);
+  font-weight: 900;
+  font-size: 15px;
+  letter-spacing: -0.02em;
+}
+
+.bot-config-role {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--dusty-rose);
+  font-weight: 700;
+}
+
+/* Identity block: avatar + display name + upload button */
+.bot-config-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bot-config-id-fields {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.bot-pfp-btn {
+  align-self: flex-start;
+  padding: 6px 12px;
+  font-size: 10px;
+}
+
+.bot-config-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.bot-config-row.bot-config-col {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+}
+
+.bot-config-field-label {
+  font-family: var(--font-grotesque);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--ink-black);
+  opacity: 0.75;
+  letter-spacing: 0.03em;
+}
+
+/* In a config card the zine dropdown trigger gets a full block border
+   (not just the right rule it uses inside the chat input row). */
+.bot-config-card .zine-dropdown {
+  align-self: auto;
+}
+
+.bot-config-card .zine-dropdown-trigger {
+  border: 2px solid var(--ink-black);
+  background-color: var(--input-bg);
+  min-height: 40px;
+  min-width: 200px;
+  justify-content: space-between;
+  box-shadow: 2px 2px 0px var(--ink-black);
+}
+
+.bot-config-card .zine-dropdown-trigger:hover,
+.bot-config-card .zine-dropdown-trigger.open {
+  background-color: var(--turmeric-saffron);
+}
+
+.bot-config-clear {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: var(--accent-red);
+  cursor: pointer;
+}
+
+.bot-config-save {
+  align-self: flex-end;
+  min-height: 40px;
+  padding: 8px 18px;
+  font-size: 11px;
+}
+
+.bot-config-save:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+@media (max-width: 600px) {
+  .bot-config-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+  }
+  .bot-config-card .zine-dropdown,
+  .bot-config-card .zine-dropdown-trigger {
+    width: 100%;
+    min-width: 0;
+  }
+}
+
+.chip:hover {
+  background-color: var(--turmeric-saffron);
+  transform: translate(-1px, -1px);
+  box-shadow: 2.5px 2.5px 0px var(--ink-black);
+}
+
+/* Animations */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+/* ====================================================================== */
+/* MOBILE SPECIFIC OVERRIDES AND RESPONSIVE VIEWS                         */
+/* ====================================================================== */
+.mobile-tab-nav {
+  display: none;
+}
+
+@media (max-width: 1023px) {
+  #menu-btn {
+    display: none !important;
+  }
+  
+  .app-container {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    width: 100%;
+  }
+
+  .header-banner {
+    display: flex !important;
+    width: 100%;
+    flex-shrink: 0;
+    z-index: 20 !important;
+  }
+
+  .main-workspace {
+    flex: 1;
+    height: auto;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    position: relative;
+  }
+
+  .mobile-tab-nav {
+    display: flex;
+    background-color: var(--canvas-bg);
+    border-bottom: 2.5px solid var(--ink-black);
+    padding: 8px 8px 0 8px;
+    gap: 6px;
+    flex-shrink: 0;
+    z-index: 15;
+  }
+  
+  .mobile-tab {
+    flex: 1;
+    background-color: var(--aged-cream);
+    color: var(--ink-black);
+    border: 1.5px solid var(--ink-black);
+    border-bottom: none;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    padding: 8px 4px;
+    min-height: 38px;
+    cursor: pointer;
+    text-align: center;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  
+  .mobile-tab.active {
+    background-color: var(--turmeric-saffron);
+    border: 2px solid var(--ink-black);
+    border-bottom: none;
+    font-weight: 900;
+    transform: translateY(-2px);
+    box-shadow: 2px 0 0 rgba(0,0,0,0.1);
+  }
+
+  .mobile-tab-text {
+    display: none;
+  }
+
+  .mobile-tab svg {
+    display: block;
+    width: 20px;
+    height: 20px;
+  }
+
+  .workspace-content {
+    flex: 1;
+    display: block;
+    height: auto;
+    overflow: hidden;
+    position: relative;
+  }
+
+  /* Force display views selectively based on body class */
+  .sidebar, 
+  .chat-panel, 
+  .ops-panel {
+    display: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    position: absolute !important;
+    inset: 0 !important;
+    transform: none !important;
+    height: 100% !important;
+    z-index: 5 !important;
+  }
+
+  body.mobile-view-archive .sidebar {
+    display: flex !important;
+    border-right: none !important;
+    padding-top: 102px !important;
+  }
+
+  body.fullscreen-layout.mobile-view-archive .sidebar {
+    padding-top: 0 !important;
+  }
+
+  body.mobile-view-workspace .chat-panel {
+    display: flex !important;
+  }
+
+  body.mobile-view-diag .ops-panel {
+    display: flex !important;
+    border-left: none !important;
+  }
+
+  /* Chat input sits nicely above screen bottom on mobile */
+  .chat-input-form-block {
+    padding-bottom: calc(16px + env(safe-area-inset-bottom, 16px));
+  }
+
+  /* Make sure inputs are at least 16px to prevent iOS auto-zoom */
+  .chat-interactive-input {
+    font-size: 16px;
+  }
+
+  /* Show sidebar actions on touch screens since there is no hover */
+  .history-item-actions {
+    display: flex !important;
+  }
+}
+
+.hidden {
+  display: none !important;
+}
+
+/* ====================================================================== */
+/* SERVICE WORKER UPDATE BANNER — stale-while-revalidate reload prompt     */
+/* ====================================================================== */
+.sw-update-banner {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  max-width: calc(100vw - 24px);
+  background-color: var(--turmeric-saffron);
+  color: var(--ink-black);
+  border: 2.5px solid var(--ink-black);
+  box-shadow: 4px 4px 0px var(--ink-black);
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  animation: swBannerIn 0.18s ease;
+}
+
+@keyframes swBannerIn {
+  from { opacity: 0; transform: translate(-50%, -8px); }
+  to { opacity: 1; transform: translate(-50%, 0); }
+}
+
+.sw-update-text {
+  letter-spacing: 0.02em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sw-update-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.sw-update-reload {
+  background-color: var(--ink-black);
+  color: var(--canvas-bg);
+  border: none;
+  padding: 6px 14px;
+  font-family: var(--font-grotesque);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: transform 0.1s ease, box-shadow 0.1s ease;
+}
+
+.sw-update-reload:hover {
+  transform: translate(-1px, -1px);
+  box-shadow: -2px 2px 0px var(--dusty-rose);
+}
+
+.sw-update-reload:disabled {
+  opacity: 0.6;
+  cursor: wait;
+}
+
+.sw-update-dismiss {
+  background: none;
+  border: 1.5px solid var(--ink-black);
+  color: var(--ink-black);
+  width: 26px;
+  height: 26px;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.sw-update-dismiss:hover {
+  background-color: var(--ink-black);
+  color: var(--canvas-bg);
+}
+
+@media (max-width: 600px) {
+  .sw-update-banner {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+    text-align: center;
+    top: 8px;
+  }
+  .sw-update-text { white-space: normal; }
+  .sw-update-actions { justify-content: center; }
+}
+
+.message-timestamp {
+  position: absolute;
+  top: 4px;
+  right: 6px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  color: var(--ink-black);
+  opacity: 0.45;
+  pointer-events: none;
+}
+/* Timestamp INSIDE the user bubble: the bubble has its own bg in each mode, so the
+   timestamp must track the bubble's text color, NOT var(--ink-black) (which flips to
+   cream in dark mode and would sit light-on-light-pink — the "sore eye"). */
+.message-bubble-user .message-timestamp {
+  color: #3a2a2f;
+  opacity: 0.55;
+}
+body.dark-mode .message-bubble-user .message-timestamp {
+  color: #f3e3e8;
+  opacity: 0.6;
+}
+
+/* --- Collapsible Message Content --- */
+.collapsible-message-wrapper {
+  display: flex;
+  flex-direction: column;
+}
+
+.collapsible-message-content {
+  position: relative;
+  transition: max-height 0.2s ease-out;
+}
+
+.collapsible-message-content.collapsed {
+  max-height: 120px;
+  overflow: hidden;
+}
+
+/* Photocopy-zine style faded bottom gradient */
+.collapsible-message-content.collapsed::after {
+  content: "";
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  width: 100%;
+  height: 40px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, rgba(240, 234, 216, 0), var(--canvas-bg));
+}
+
+/* User message collapsible content gradient needs to match new pinker background */
+.message-bubble-user .collapsible-message-content.collapsed::after {
+  background: linear-gradient(to bottom, rgba(242, 212, 221, 0), #f2d4dd);
+}
+body.dark-mode .message-bubble-user .collapsible-message-content.collapsed::after {
+  background: linear-gradient(to bottom, rgba(110, 70, 81, 0), #6e4651);
+}
+
+/* Agent message collapsible content gradient needs to match aged cream background */
+.message-bubble-agent .collapsible-message-content.collapsed::after {
+  background: linear-gradient(to bottom, rgba(232, 224, 204, 0), var(--aged-cream));
+}
+
+.message-collapse-toggle {
+  margin-top: 6px;
+  align-self: flex-start;
+}
+
+/* --- Message Copy Button --- */
+.message-copy-btn {
+  position: absolute;
+  top: 4px;
+  right: 52px; /* Anchored to the left of the timestamp */
+  background: none;
+  border: none;
+  cursor: pointer;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.4;
+  color: inherit;
+  transition: opacity 0.15s ease;
+  z-index: 5;
+}
+
+.message-copy-btn:hover {
+  opacity: 0.8;
+}
+
+.message-options-item:not(:last-child) {
+  border-bottom: 1.5px solid var(--ink-black);
+}
+
+@media (max-width: 600px) {
+  .chat-input-form-block {
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 8px)) 12px !important;
+  }
+  .chat-channel-select {
+    padding: 0 8px !important;
+    max-width: 90px !important;
+    font-size: 10px !important;
+    background-position: right 2px center !important;
+    padding-right: 12px !important;
+  }
+  .zine-dropdown-trigger {
+    padding: 0 8px !important;
+    max-width: 104px !important;
+    font-size: 10px !important;
+  }
+  .zine-dropdown-menu {
+    font-size: 12px !important;
+  }
+  .zine-dropdown-item {
+    font-size: 12px !important;
+    min-height: 44px !important;
+  }
+  .attach-btn {
+    padding: 0 8px !important;
+    font-size: 1rem !important;
+    width: 36px !important;
+  }
+  .execute-input-btn {
+    padding: 0 12px !important;
+    font-size: 11px !important;
+  }
+  .chat-interactive-input {
+    font-size: 14px !important;
+    padding: 8px 8px !important;
+    min-height: 38px !important;
+  }
+}
+
+/* Collapse states on PC/desktop layout */
+@media (min-width: 1024px) {
+  .app-container.sidebar-collapsed {
+    grid-template-columns: 0px 1fr !important;
+  }
+  .app-container.sidebar-collapsed .sidebar {
+    display: none !important;
+  }
+  .app-container.ops-collapsed .workspace-content {
+    grid-template-columns: 1fr 0px !important;
+  }
+  .app-container.ops-collapsed .ops-panel {
+    display: none !important;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Auto-embedded web images inside chat bubbles (Issue C).
+   Web providers return raw image URLs; formatMarkdown() rewrites them to
+   markdown images. Frame them zine-style: hard ink border, contained size.
+   --------------------------------------------------------------------------- */
+.message-content img {
+  max-width: 100%;
+  max-height: 350px;
+  display: block;
+  margin-top: 8px;
+  margin-bottom: 8px;
+  border: 1px solid var(--ink-black); /* Brutalist border */
+  object-fit: contain;
+}
+
+/* ---------------------------------------------------------------------------
+   File Explorer "copied path" toast (Issue E). Monospace zine block that
+   slides up from the bottom-right, matching the brutalist hard-border look.
+   --------------------------------------------------------------------------- */
+#explorer-toast {
+  position: fixed;
+  bottom: 20px;
+  right: 20px;
+  z-index: 2000;
+  max-width: min(420px, 80vw);
+  background-color: var(--canvas-bg);
+  color: var(--ink-black);
+  border: 2px solid var(--ink-black);
+  box-shadow: 4px 4px 0 var(--turmeric-saffron);
+  padding: 10px 14px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  opacity: 0;
+  transform: translateY(12px);
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+#explorer-toast.explorer-toast-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+#explorer-toast.explorer-toast-error {
+  box-shadow: 4px 4px 0 var(--accent-red);
+}
+
+.explorer-toast-title {
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  margin-bottom: 4px;
+}
+
+.explorer-toast-path {
+  color: var(--text-secondary, var(--ink-black));
+  word-break: break-all;
+  opacity: 0.85;
+}
+
+@media (max-width: 600px) {
+  #explorer-toast {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    max-width: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Bot Network Consolidation (Task 7): action triggers, live consoles,
+   automation viewer. Brutalist zine styling consistent with the rail.
+   --------------------------------------------------------------------------- */
+.action-trigger-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.action-trigger-btn {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: bold;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--ink-black);
+  background-color: var(--canvas-bg);
+  border: 1.5px solid var(--ink-black);
+  padding: 5px 9px;
+  cursor: pointer;
+  transition: transform 0.05s ease, box-shadow 0.1s ease, background-color 0.1s ease;
+}
+
+.action-trigger-btn:hover {
+  background-color: var(--turmeric-saffron);
+  box-shadow: 2px 2px 0 var(--ink-black);
+}
+
+.action-trigger-btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+
+/* Live console tabs */
+.bot-console-tabs {
+  display: flex;
+  gap: 4px;
+  margin-top: 8px;
+}
+
+.bot-console-tab {
+  position: relative;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  font-weight: bold;
+  letter-spacing: 0.04em;
+  color: var(--ink-black);
+  background-color: var(--canvas-bg);
+  border: 1.5px solid var(--ink-black);
+  border-bottom: none;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.bot-console-tab.active {
+  background-color: var(--ink-black);
+  color: var(--canvas-bg);
+}
+
+/* Unread-activity dot on an inactive console tab */
+.bot-console-tab.has-activity::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background-color: var(--accent-red, #a84343);
+}
+
+.bot-live-console {
+  height: 150px;
+  overflow-y: auto;
+  background-color: var(--ink-black);
+  color: #c7e0b0;
+  border: 1.5px solid var(--ink-black);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  padding: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.bot-live-console .console-entry { margin: 0; }
+.bot-live-console .console-empty { color: #7d8a72; font-style: italic; }
+.bot-live-console .console-err { color: #f08a8a; }
+.bot-live-console .console-warn { color: #e7c46b; }
+
+/* Automation viewer */
+.automation-viewer {
+  margin-top: 8px;
+  border: 1.5px solid var(--ink-black);
+  background-color: var(--card-bg, var(--canvas-bg));
+}
+
+.automation-viewer-frame {
+  position: relative;
+  min-height: 120px;
+  max-height: 280px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    repeating-linear-gradient(45deg, transparent, transparent 6px,
+      rgba(26, 26, 24, 0.06) 6px, rgba(26, 26, 24, 0.06) 12px);
+}
+
+.automation-viewer-frame img {
+  display: block;
+  max-width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+}
+
+/* Human-in-the-loop steering (Task 3): clickable cursor only while the stream
+   is live, so the viewer reads as interactive instead of a static still. */
+.automation-viewer.steerable .automation-viewer-frame img {
+  cursor: crosshair;
+}
+
+/* Transient ping ring where the user clicked, centered on the cursor. */
+.viewer-click-ping {
+  position: absolute;
+  width: 10px;
+  height: 10px;
+  margin: -5px 0 0 -5px;
+  border: 2px solid var(--dusty-rose);
+  border-radius: 50% !important;
+  pointer-events: none;
+  z-index: 5;
+  animation: viewer-click-ping 0.6s ease-out forwards;
+}
+
+@keyframes viewer-click-ping {
+  0%   { transform: scale(0.4); opacity: 0.9; }
+  100% { transform: scale(3.2); opacity: 0; }
+}
+
+.automation-viewer-empty {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary, var(--ink-black));
+  opacity: 0.7;
+  padding: 30px 10px;
+}
+
+.automation-viewer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1.5px solid var(--ink-black);
+  padding: 6px 8px;
+}
+
+.automation-viewer-status {
+  font-family: var(--font-mono);
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--text-secondary, var(--ink-black));
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.automation-viewer-status.viewer-status-error { color: var(--accent-red, #a84343); }
+
+/* Live screencast controls (Issue F) */
+.automation-viewer-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* Active "LIVE STREAM" toggle: inverted block with a pulsing record dot. */
+.action-trigger-btn.streaming {
+  background-color: var(--accent-red, #a84343);
+  color: var(--canvas-bg);
+  border-color: var(--ink-black);
+}
+
+.action-trigger-btn.streaming:hover {
+  background-color: var(--accent-red, #a84343);
+  box-shadow: 2px 2px 0 var(--ink-black);
+}
+
+.automation-viewer-status::first-letter {
+  /* The "●" LIVE marker reads in red while streaming. */
+  color: inherit;
+}
+
+/* ============================================================
+   HERMES SPECIAL TREATMENT (gateway bot only)
+   Reply: bold name-card + rosy overlay in the HEADER BAND that
+   blooms rightward from the name; answer flows full-width, no box.
+   Cust card: rosy overlay in the BODY background (handled separately).
+   ============================================================ */
+
+/* Full-page canvas: the gateway agent message uses the whole column. */
+.message.agent-message:has(.hermes-namecard) {
+  max-width: 100%;
+  width: 100%;
+}
+
+/* The name-card becomes a full-width HEADER BAND. The rosy overlay sits
+   inside it, fading in from the right of the name. */
+.message-author-row.hermes-namecard {
+  position: relative;
+  width: 100%;
+  padding: 10px 14px;
+  gap: 11px;
+  background-color: var(--aged-cream, #f0ead8);
+  border-bottom: 1.5px solid var(--ink-black);
+  overflow: hidden;
+}
+
+/* Rosy overlay — header band, blooms rightward (left edge of the name-card
+   stays clear so avatar+name read cleanly). Image + opacity are CSS vars so
+   they're swappable and slider-adjustable. */
+.hermes-namecard-overlay {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 160px;            /* clear zone for avatar + name on the left */
+  right: 0;
+  background-image: var(--hermes-overlay-img);
+  background-repeat: no-repeat;
+  background-position: right center;
+  background-size: cover;
+  opacity: var(--hermes-overlay-opacity, 0.4);
+  pointer-events: none;
+  /* fade in from the left so it blooms out of the name-card, not a hard edge */
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 38%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 38%);
+  z-index: 0;
+}
+
+/* Keep avatar + name above the overlay. */
+.message-author-row.hermes-namecard .bot-avatar,
+.message-author-row.hermes-namecard .message-author-name {
+  position: relative;
+  z-index: 1;
+}
+
+/* Outlined avatar (the red box in the sketch) — heavier border. */
+.message-author-row.hermes-namecard .bot-avatar {
+  width: 34px;
+  height: 34px;
+  border-width: 2.5px;
+  box-shadow: 0 0 0 1.5px var(--aged-cream, #f0ead8), 2px 2px 0 var(--ink-black);
+}
+
+/* Fancy font for the name. */
+.message-author-row.hermes-namecard .message-author-name {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-weight: 700;
+  font-size: 19px;
+  letter-spacing: 0;
+}
+
+/* De-box the answer for Hermes: no border/shadow/rotate — plain full-width
+   canvas, the answer sits clean below the header band. */
+.message.agent-message:has(.hermes-namecard) .message-bubble-agent {
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  transform: none;
+  padding: 14px 16px 18px;
+  width: 100%;
+}
+
+/* --- Hermes CUST CARD: overlay in the BODY background (header clean) --- */
+/* Opposite of the reply: roses fill the card body behind the fields, while
+   the header stays clean. */
+.bot-config-card.hermes-custcard {
+  position: relative;
+  overflow: hidden;
+}
+.hermes-custcard-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 44px;              /* start below the header strip */
+  bottom: 0;
+  background-image: var(--hermes-overlay-img);
+  background-repeat: no-repeat;
+  background-position: center center;
+  background-size: cover;
+  opacity: var(--hermes-overlay-opacity, 0.4);
+  pointer-events: none;
+  z-index: 0;
+}
+/* Everything in the card sits above the body overlay. */
+.bot-config-card.hermes-custcard > *:not(.hermes-custcard-overlay) {
+  position: relative;
+  z-index: 1;
+}
+
+/* ── Fullscreen layout: hides the navbar banner + mobile tab bar so the
+   chat fills 100 % of the viewport. Toggled via JS; persisted in localStorage. -- */
+body.fullscreen-layout .header-banner {
+  display: none !important;
+}
+
+body.fullscreen-layout .mobile-tab-nav {
+  display: none !important;
+}
+
+/* When fullscreen, chat column fills the gap the banner used to occupy */
+body.fullscreen-layout .main-workspace {
+  grid-template-rows: 1fr;
+}
+
+/* Floating restore pill — appears only in fullscreen mode */
+.fullscreen-restore-btn {
+  display: none;
+  position: fixed;
+  top: 10px;
+  right: 12px;
+  z-index: 2000;
+  background: var(--ink-black);
+  color: var(--canvas-bg);
+  border: none;
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 0.15s;
+}
+
+body.fullscreen-layout .fullscreen-restore-btn {
+  display: block;
+}
+
+.fullscreen-restore-btn:hover {
+  opacity: 1;
+}
+
+/* ── File Explorer Slide-in Drawer ─────────────────────────────────────── */
+/* Hidden by default; slides in from the right when .file-drawer-open is added. */
+.file-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: 340px;
+  max-width: 92vw;
+  height: 100vh;
+  z-index: 1500;
+  background-color: var(--canvas-bg);
+  border-left: 2.5px solid var(--ink-black);
+  box-shadow: -4px 0 0 0 var(--ink-black);
+  transform: translateX(100%);
+  transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.file-drawer.file-drawer-open {
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.file-drawer-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.file-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1.5px solid var(--ink-black);
+  flex-shrink: 0;
+}
+
+/* Semi-transparent backdrop behind the drawer */
+.file-drawer-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1499;
+  background: rgba(0, 0, 0, 0.18);
+  pointer-events: auto;
+}
+
+.file-drawer.file-drawer-open ~ .file-drawer-backdrop,
+#file-drawer.file-drawer-open + .file-drawer-backdrop {
+  display: block;
+}
+
+/* Ops Collapsible Sections */
+.ops-collapsible-section {
+  border-top: 1.5px solid var(--ink-black);
+  margin-top: 15px;
+  padding-top: 15px;
+}
+
+.ops-collapsible-header {
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ops-collapsible-header .section-tag {
+  margin: 0;
+}
+
+.ops-collapsible-header .chevron {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-black);
+  transition: transform 0.2s ease;
+  user-select: none;
+}
+
+.ops-collapsible-section.open .ops-collapsible-header .chevron {
+  transform: rotate(180deg);
+}
+
+.ops-collapsible-content {
+  display: none;
+  margin-top: 15px;
+}
+
+.ops-collapsible-section.open .ops-collapsible-content {
+  display: block;
+}
+
+.ops-collapsible-section.open .ops-collapsible-header {
+  background-color: rgba(201, 123, 138, 0.15);
+  border-bottom: 2px solid var(--dusty-rose);
+  padding: 6px 8px;
+  border-radius: 4px 4px 0 0;
+  margin: -6px -8px 0 -8px;
+}
+
+/* Explicit dark-mode ink color overrides for navbar text glyph buttons */
+body.dark-mode #new-chat-nav-btn,
+body.dark-mode #fullscreen-btn {
+  color: var(--ink-black) !important;
+}
+
+/* --- Watch Panel Innards (Collapsible section in Operations Panel) --- */
+.watch-container {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.watch-left-pane, .watch-right-pane {
+  display: flex;
+  flex-direction: column;
+}
+
+.watch-tree-scroll {
+  height: 280px;
+  overflow-y: auto;
+  border: 1.5px solid var(--ink-black);
+  background-color: var(--card-bg);
+  padding: 12px;
+  box-shadow: 2px 2px 0px var(--ink-black);
+  background-image: var(--paper-grain);
+}
+
+.watch-execution-tree {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-black);
+}
+
+.watch-empty-state {
+  opacity: 0.6;
+  font-style: italic;
+  padding: 10px;
+}
+
+/* Tree Nodes */
+.tree-node {
+  margin-left: 12px;
+  padding: 6px;
+  border: 1px dashed transparent;
+  cursor: pointer;
+  position: relative;
+  margin-bottom: 6px;
+  background-color: rgba(26, 26, 24, 0.02);
+}
+
+.tree-node:hover {
+  border-color: var(--ink-black);
+  background-color: rgba(26, 26, 24, 0.05);
+}
+
+.tree-node-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.tree-node-title {
+  font-weight: bold;
+}
+
+.tree-node-duration {
+  font-size: 9px;
+  background-color: var(--label-bg);
+  padding: 1px 4px;
+  border: 1px solid var(--ink-black);
+  margin-left: 6px;
+  font-family: var(--font-mono);
+}
+
+.tree-node-status {
+  text-transform: uppercase;
+  font-weight: 700;
+  font-size: 9px;
+}
+
+.tree-node-status.running {
+  color: var(--turmeric-saffron);
+}
+
+.tree-node-status.done {
+  color: var(--olive-green);
+}
+
+.tree-node-status.error {
+  color: var(--dusty-rose);
+}
+
+.tree-node-details {
+  display: none;
+  margin-top: 6px;
+  padding: 8px;
+  background-color: var(--input-bg);
+  border: 1px solid var(--ink-black);
+  font-size: 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+}
+
+.tree-node.expanded > .tree-node-details {
+  display: block;
+}
+
+.tree-node-children {
+  margin-left: 12px;
+  border-left: 1.5px dashed var(--ink-black);
+  padding-left: 8px;
+  margin-top: 6px;
+}
+
+/* Capability Health */
+.watch-health-table-container {
+  border: 1.5px solid var(--ink-black);
+  background-color: var(--card-bg);
+  box-shadow: 2px 2px 0px var(--ink-black);
+  background-image: var(--paper-grain);
+}
+
+.watch-health-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.watch-health-table th, .watch-health-table td {
+  border-bottom: 1.5px solid var(--ink-black);
+  padding: 8px 12px;
+  text-align: left;
+  color: var(--ink-black);
+}
+
+.watch-health-table th {
+  background-color: var(--th-bg);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.watch-health-table tr:last-child td {
+  border-bottom: none;
+}
+
+.watch-health-table .cap-name {
+  font-weight: bold;
+}
+
+.watch-health-table .cap-diag {
+  opacity: 0.8;
+}
+
+.watch-health-log-container {
+  height: 180px;
+  overflow-y: auto;
+  border: 1.5px solid var(--ink-black);
+  background-color: var(--card-bg);
+  box-shadow: 2px 2px 0px var(--ink-black);
+  background-image: var(--paper-grain);
+  color: var(--ink-black);
+}
+
+/* --- Human-in-the-Loop Approval Card --- */
+.message.approval-card-message {
+  align-self: center;
+  max-width: 600px;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 15px;
+}
+
+.approval-card-content {
+  border: 2.5px solid var(--ink-black);
+  background-color: var(--card-bg);
+  color: var(--text-primary);
+  padding: 18px;
+  width: 100%;
+  box-shadow: 4px 4px 0px var(--ink-black);
+  background-image: var(--paper-grain);
+}
+
+.approval-card-action-box {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: bold;
+  background: var(--input-bg);
+  border: 1.5px solid var(--ink-black);
+  padding: 10px;
+  margin-bottom: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--ink-black);
+}
+
+.approval-scope-warning {
+  border: 2px dashed var(--dusty-rose);
+  background-color: rgba(201, 123, 138, 0.08);
+  padding: 10px 14px;
+  margin-top: 12px;
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.approval-scope-warning strong {
+  color: var(--dusty-rose);
+}
+
+.approval-choices-container {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+@media (max-width: 599px) {
+  .approval-choices-container {
+    flex-direction: column;
+  }
+  .approval-choices-container button {
+    width: 100%;
+  }
+}
+
+.approval-choices-container button.approval-btn-deny {
+  border-color: var(--dusty-rose) !important;
+  box-shadow: 2px 2px 0px var(--dusty-rose);
+}
+
+.approval-choices-container button.approval-btn-deny:hover {
+  box-shadow: 3px 3px 0px var(--dusty-rose);
+}
+
+.approval-choices-container button:not(.approval-btn-deny) {
+  border-color: var(--olive-green) !important;
+  box-shadow: 2px 2px 0px var(--olive-green);
+}
+
+.approval-choices-container button:not(.approval-btn-deny):hover {
+  box-shadow: 3px 3px 0px var(--olive-green);
+}
+
+.approval-status-message {
+  margin-top: 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: bold;
+}

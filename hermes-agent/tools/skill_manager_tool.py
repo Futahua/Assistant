@@ -75,6 +75,100 @@ def _guard_agent_created_enabled() -> bool:
         return False
 
 
+def _consent_gate_enabled() -> bool:
+    """Read skills.require_owner_approval from config (default False).
+
+    When ON, a newly CREATED skill is held as 'pending' (a .pending marker file
+    in its dir) and is NOT considered active/usable until the owner approves it
+    once. This is the owner's consent gate: 'approve a new capability the first
+    time, then it's permanent forever'. Distinct from guard_agent_created, which
+    is the SECURITY scan (is the skill's code dangerous?). The owner wants BOTH.
+    Off by default so it never surprises anyone; enable via
+    `hermes config set skills.require_owner_approval true`.
+    """
+    try:
+        from hermes_cli.config import load_config
+        cfg = load_config()
+        return is_truthy_value(
+            cfg_get(cfg, "skills", "require_owner_approval"),
+            default=False,
+        )
+    except Exception:
+        return False
+
+
+def _mark_skill_pending(skill_dir: Path, name: str) -> None:
+    """Hold a freshly-created skill as pending owner approval. Writes a .pending
+    marker so the skill is on disk + scanned, but flagged as not-yet-approved.
+    A reviewer surface (Web UI / Discord) lists these and the owner approves once
+    (delete the marker) or rejects (remove the skill dir)."""
+    try:
+        marker = skill_dir / ".pending"
+        import time as _t
+        marker.write_text(
+            f"name={name}\ncreated_ts={_t.time()}\nstatus=awaiting_owner_approval\n",
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
+def list_pending_skills() -> list:
+    """Return skills awaiting the owner's approval (have a .pending marker).
+    The reviewer surface (Web UI / Discord) calls this to show the owner what
+    the agent learned and is waiting to ingrain. Each: {name, path, description}."""
+    from agent.skill_utils import get_all_skills_dirs
+    out = []
+    for root in get_all_skills_dirs():
+        try:
+            for marker in Path(root).rglob(".pending"):
+                sdir = marker.parent
+                desc = ""
+                md = sdir / "SKILL.md"
+                if md.exists():
+                    try:
+                        for line in md.read_text(encoding="utf-8", errors="ignore").splitlines()[:15]:
+                            s = line.strip()
+                            if s.startswith("description:"):
+                                desc = s.split(":", 1)[1].strip().strip('"\''); break
+                    except Exception:
+                        pass
+                out.append({"name": sdir.name, "path": str(sdir), "description": desc})
+        except Exception:
+            continue
+    return out
+
+
+def approve_pending_skill(name: str) -> dict:
+    """Owner approves a pending skill once -> it becomes permanent (remove marker)."""
+    sk = _find_skill(name)
+    if not sk:
+        return {"success": False, "error": f"No skill named '{name}'."}
+    marker = Path(sk["path"]) / ".pending"
+    if not marker.exists():
+        return {"success": True, "message": f"Skill '{name}' was not pending (already active)."}
+    try:
+        marker.unlink()
+        return {"success": True, "message": f"Skill '{name}' approved and now permanent."}
+    except Exception as e:
+        return {"success": False, "error": f"Could not approve: {e}"}
+
+
+def reject_pending_skill(name: str) -> dict:
+    """Owner rejects a pending skill -> remove it entirely (never ingrained)."""
+    sk = _find_skill(name)
+    if not sk:
+        return {"success": False, "error": f"No skill named '{name}'."}
+    marker = Path(sk["path"]) / ".pending"
+    if not marker.exists():
+        return {"success": False, "error": f"Skill '{name}' is already active (not pending); use delete to remove."}
+    try:
+        shutil.rmtree(sk["path"], ignore_errors=True)
+        return {"success": True, "message": f"Skill '{name}' rejected and removed."}
+    except Exception as e:
+        return {"success": False, "error": f"Could not reject: {e}"}
+
+
 def _security_scan_skill(skill_dir: Path) -> Optional[str]:
     """Scan a skill directory after write. Returns error string if blocked, else None.
 
@@ -509,15 +603,26 @@ def _create_skill(name: str, content: str, category: str = None) -> Dict[str, An
     skill_md = skill_dir / "SKILL.md"
     _atomic_write_text(skill_md, content)
 
-    # Security scan — roll back on block
+    # Security scan — roll back on block (the SECURITY half of the owner's gate)
     scan_error = _security_scan_skill(skill_dir)
     if scan_error:
         shutil.rmtree(skill_dir, ignore_errors=True)
         return {"success": False, "error": scan_error}
 
+    # Consent gate — hold for the owner's one-time approval (the CONSENT half).
+    # The skill is on disk + scanned, but flagged pending until approved once.
+    pending = _consent_gate_enabled()
+    if pending:
+        _mark_skill_pending(skill_dir, name)
+
     result = {
         "success": True,
-        "message": f"Skill '{name}' created.",
+        "message": (
+            f"Skill '{name}' created and is PENDING the owner's one-time approval "
+            f"before it becomes active."
+            if pending else f"Skill '{name}' created."
+        ),
+        "pending_owner_approval": pending,
         "path": str(skill_dir.relative_to(SKILLS_DIR)),
         "skill_md": str(skill_md),
     }

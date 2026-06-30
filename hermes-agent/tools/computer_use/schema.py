@@ -8,14 +8,32 @@ models that were trained on them (e.g. Claude's computer-use RL).
 
 from __future__ import annotations
 
+import sys
 from typing import Any, Dict
 
 
-# One consolidated tool with an `action` discriminator. Keeps the schema
-# compact and the per-turn token cost low.
-COMPUTER_USE_SCHEMA: Dict[str, Any] = {
-    "name": "computer_use",
-    "description": (
+def _os_description() -> str:
+    """Build the tool description for the OS we're actually running on.
+
+    The model reads this verbatim and will refuse / mis-route the task if it
+    claims the wrong platform — so it MUST match the active backend. (A live
+    Windows run once succeeded at every step, then talked itself out of it
+    because the description still said "macOS only".)
+    """
+    if sys.platform == "win32":
+        return (
+            "Drive the WINDOWS desktop — screenshots, mouse, keyboard, scroll, "
+            "drag — to operate native apps (Notepad, Explorer, Settings, any "
+            "GUI program). This works on THIS machine; it is NOT macOS-only. "
+            "Preferred workflow: action='capture' (mode='som' returns a "
+            "screenshot with numbered overlays plus the UI-Automation element "
+            "tree), then click by `element` index for reliability; pixel "
+            "coordinates also work. To launch an app, you may press the "
+            "Windows key (key='win'), type the app name, and press Enter. "
+            "Actions foreground the target window (visible to the user), and "
+            "the user can take control back at any time."
+        )
+    return (
         "Drive the macOS desktop in the background — screenshots, mouse, "
         "keyboard, scroll, drag — without stealing the user's cursor, "
         "keyboard focus, or Space. Preferred workflow: call with "
@@ -24,7 +42,14 @@ COMPUTER_USE_SCHEMA: Dict[str, Any] = {
         "are supported for models trained on them. Works on any window — "
         "hidden, minimized, on another Space, or behind another app. "
         "macOS only; requires cua-driver to be installed."
-    ),
+    )
+
+
+# One consolidated tool with an `action` discriminator. Keeps the schema
+# compact and the per-turn token cost low.
+COMPUTER_USE_SCHEMA: Dict[str, Any] = {
+    "name": "computer_use",
+    "description": _os_description(),
     "parameters": {
         "type": "object",
         "properties": {
