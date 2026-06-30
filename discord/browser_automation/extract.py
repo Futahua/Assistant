@@ -11,6 +11,17 @@ from typing import Any
 
 logger = logging.getLogger(__name__)
 
+# Import the two browser-safety helpers so all extraction paths benefit.
+# Lazy import inside functions would work too, but a module-level import
+# surfaces missing-dependency problems at import time.
+try:
+    from .agent_controller import redact_secrets, truncate_structure_aware
+except Exception:  # pragma: no cover -- fallback so extract.py still works standalone
+    def redact_secrets(text: str) -> str:  # type: ignore[misc]
+        return text
+    def truncate_structure_aware(text: str, max_chars: int) -> str:  # type: ignore[misc]
+        return text[:max_chars] if text and len(text) > max_chars else (text or "")
+
 
 async def extract_url(url: str, max_chars: int = 5000) -> str:
     """Fetch a URL and return its content as text.
@@ -54,7 +65,11 @@ async def extract_url(url: str, max_chars: int = 5000) -> str:
 
 
 def html_to_markdown(html: str, max_chars: int = 5000) -> str:
-    """Convert HTML to plain text / lightweight markdown."""
+    """Convert HTML to plain text / lightweight markdown.
+
+    Secrets are redacted and the result is truncated on a line boundary
+    so structured references (e.g. [ref=e12]) are never split.
+    """
     try:
         import html2text
         converter = html2text.HTML2Text()
@@ -65,9 +80,7 @@ def html_to_markdown(html: str, max_chars: int = 5000) -> str:
     except ImportError:
         text = _strip_html(html)
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    if len(text) > max_chars:
-        text = text[:max_chars] + "\n[...truncated]"
-    return text
+    return truncate_structure_aware(redact_secrets(text), max_chars)
 
 
 def _strip_html(html: str) -> str:

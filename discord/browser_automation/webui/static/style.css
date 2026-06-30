@@ -53,6 +53,11 @@
   --font-serif: 'Playfair Display', 'Lora', Georgia, serif;
   --font-grotesque: 'Space Grotesk', 'DM Sans', sans-serif;
   --font-mono: 'JetBrains Mono', 'iA Writer Mono', monospace;
+
+  /* --- Hermes special treatment (rosy overlay) --- */
+  /* Swappable image (upload overwrites the asset) + live-adjustable opacity. */
+  --hermes-overlay-img: url('assets/rosy-overlay.png');
+  --hermes-overlay-opacity: 0.4;
   
   /* --- Custom Textures & Grid Accents --- */
   --paper-grain: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.038'/%3E%3C/svg%3E");
@@ -588,18 +593,32 @@ body {
   margin: 0;
 }
 
-/* User Bubble: Flat dusty rose block with solid black ink borders */
+/* User Bubble: SIMPLE clean bevel — one soft highlight top-left, one soft shadow bottom-right.
+   No chunky ridge, no cast shadow. Light mode = light rose; dark mode overridden below to a
+   darker muted rose so it doesn't glare on the near-black background. Text colors are explicit
+   (NOT var(--ink-black), which flips to cream in dark mode → light-on-light). */
 .message-bubble-user {
-  background-color: var(--dusty-rose);
-  color: var(--ink-black);
-  border: 1.8px solid var(--ink-black);
+  background-color: #f2d4dd;
+  color: #3a2a2f;
   padding: 14px 18px;
   flex-grow: 1;
   position: relative;
-  box-shadow: 3px 3px 0px var(--ink-black);
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.7),
+    inset -1px -1px 0 rgba(123, 60, 75, 0.28);
   font-family: var(--font-serif);
-  font-size: 14px;
-  line-height: 1.6;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+/* Dark mode: muted deep rose so the bubble doesn't burn against the soot background,
+   with light text. Contrast #f3e3e8 on #6e4651 ≈ 6.6:1 (passes AA). */
+body.dark-mode .message-bubble-user {
+  background-color: #6e4651;
+  color: #f3e3e8;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.14),
+    inset -1px -1px 0 rgba(0, 0, 0, 0.30);
 }
 
 /* Agent Bubble: Aged cream cardboard, slightly rotated, thick offset black shadow */
@@ -632,8 +651,8 @@ body {
 
 .botanical-body-serif {
   font-family: var(--font-serif);
-  font-size: 14.5px;
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.55;
 }
 
 .botanical-body-serif p {
@@ -729,16 +748,48 @@ body.dark-mode .botanical-body-serif pre {
   width: 100%;
 }
 
-/* The analysis/logs panel is HIDDEN by default — the bubble shows only the
-   answer. "View Analysis" adds .analysis-open to reveal it. */
+/* The reasoning block now ALWAYS shows a small collapsed chip (the affordance
+   to expand). The full analysis panel is hidden until .analysis-open. Clicking
+   the chip toggles it inline — no more hidden right-click menu.
+   Deep runs (multi-step) start .analysis-open; shallow ones stay a chip. */
 .thinking-container-wrapper {
+  display: block;
+  margin-bottom: 10px;
+  cursor: pointer;
+}
+
+/* Collapsed: hide the heavy panel, show only the chip line. */
+.thinking-container-wrapper:not(.analysis-open) .thinking-details {
   display: none;
 }
+.thinking-container-wrapper:not(.analysis-open) .thinking-analysis-panel {
+  background: transparent;
+  border: 1px solid var(--ink-black);
+  box-shadow: none;
+  padding: 3px 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 12px;
+  opacity: 0.8;
+  animation: none;
+}
+.thinking-container-wrapper:not(.analysis-open) .thinking-title-bar {
+  border: none;
+  padding: 0;
+  margin: 0;
+  font-size: 10px;
+}
+/* Collapsed: show ONLY the short "Expand" label (no wall of text). */
+.thinking-collapsed-label { display: inline-flex; align-items: center; gap: 5px; }
+.thinking-collapsed-label::after { content: " ▸"; opacity: 0.6; }
 
 .thinking-container-wrapper.analysis-open {
   display: block;
   margin-bottom: 12px;
 }
+/* Expanded: drop the title bar entirely — show ONLY the reasoning + actions. */
+.thinking-container-wrapper.analysis-open .thinking-title-bar { display: none; }
 
 .thinking-analysis-panel {
   background-color: var(--slate-periwinkle);
@@ -1328,10 +1379,10 @@ body.dark-mode .botanical-body-serif pre {
   gap: 12px;
 }
 
-/* --- Absolute Global Notification Toast --- */
 #retro-neon-toast {
-  position: absolute;
-  bottom: 40px;
+  position: fixed;
+  top: 20px;
+  bottom: auto;
   left: 50%;
   transform: translateX(-50%);
   background-color: var(--turmeric-saffron) !important;
@@ -1419,12 +1470,7 @@ body.dark-mode .botanical-body-serif pre {
   transform: translateY(-1px);
 }
 
-/* Only the active pane is visible — panes stack without this */
 .settings-tab-pane {
-  display: none;
-}
-
-.settings-tab-pane.active {
   display: block;
 }
 
@@ -1589,6 +1635,27 @@ input:checked + .slider:before {
 }
 
 .file-card-download:hover {
+  background: var(--dusty-rose);
+  color: var(--ink-black);
+}
+
+.file-card-preview {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 12px;
+  background: transparent;
+  color: var(--ink-black);
+  border: 1.5px solid var(--ink-black);
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.file-card-preview:hover {
   background: var(--dusty-rose);
   color: var(--ink-black);
 }
@@ -1998,8 +2065,7 @@ input:checked + .slider:before {
 }
 
 @media (max-width: 1023px) {
-  #menu-btn,
-  #files-toggle-btn {
+  #menu-btn {
     display: none !important;
   }
   
@@ -2063,6 +2129,16 @@ input:checked + .slider:before {
     box-shadow: 2px 0 0 rgba(0,0,0,0.1);
   }
 
+  .mobile-tab-text {
+    display: none;
+  }
+
+  .mobile-tab svg {
+    display: block;
+    width: 20px;
+    height: 20px;
+  }
+
   .workspace-content {
     flex: 1;
     display: block;
@@ -2088,6 +2164,11 @@ input:checked + .slider:before {
   body.mobile-view-archive .sidebar {
     display: flex !important;
     border-right: none !important;
+    padding-top: 102px !important;
+  }
+
+  body.fullscreen-layout.mobile-view-archive .sidebar {
+    padding-top: 0 !important;
   }
 
   body.mobile-view-workspace .chat-panel {
@@ -2228,6 +2309,17 @@ input:checked + .slider:before {
   opacity: 0.45;
   pointer-events: none;
 }
+/* Timestamp INSIDE the user bubble: the bubble has its own bg in each mode, so the
+   timestamp must track the bubble's text color, NOT var(--ink-black) (which flips to
+   cream in dark mode and would sit light-on-light-pink — the "sore eye"). */
+.message-bubble-user .message-timestamp {
+  color: #3a2a2f;
+  opacity: 0.55;
+}
+body.dark-mode .message-bubble-user .message-timestamp {
+  color: #f3e3e8;
+  opacity: 0.6;
+}
 
 /* --- Collapsible Message Content --- */
 .collapsible-message-wrapper {
@@ -2257,9 +2349,12 @@ input:checked + .slider:before {
   background: linear-gradient(to bottom, rgba(240, 234, 216, 0), var(--canvas-bg));
 }
 
-/* User message collapsible content gradient needs to match dusty rose background */
+/* User message collapsible content gradient needs to match new pinker background */
 .message-bubble-user .collapsible-message-content.collapsed::after {
-  background: linear-gradient(to bottom, rgba(201, 123, 138, 0), var(--dusty-rose));
+  background: linear-gradient(to bottom, rgba(242, 212, 221, 0), #f2d4dd);
+}
+body.dark-mode .message-bubble-user .collapsible-message-content.collapsed::after {
+  background: linear-gradient(to bottom, rgba(110, 70, 81, 0), #6e4651);
 }
 
 /* Agent message collapsible content gradient needs to match aged cream background */
@@ -2272,36 +2367,26 @@ input:checked + .slider:before {
   align-self: flex-start;
 }
 
-/* --- Custom Options Popup Menu --- */
-.message-options-popup {
+/* --- Message Copy Button --- */
+.message-copy-btn {
   position: absolute;
-  background-color: var(--aged-cream);
-  color: var(--ink-black);
-  border: 2px solid var(--ink-black);
-  box-shadow: 3px 3px 0px var(--ink-black);
-  z-index: 1000;
-  display: flex;
-  flex-direction: column;
-  padding: 4px;
-  min-width: 140px;
-}
-
-.message-options-item {
+  top: 4px;
+  right: 52px; /* Anchored to the left of the timestamp */
   background: none;
   border: none;
-  color: var(--ink-black);
-  font-family: var(--font-mono);
-  font-size: 10px;
-  font-weight: 700;
-  text-transform: uppercase;
-  padding: 8px 12px;
-  text-align: left;
   cursor: pointer;
-  width: 100%;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.4;
+  color: inherit;
+  transition: opacity 0.15s ease;
+  z-index: 5;
 }
 
-.message-options-item:hover {
-  background-color: var(--turmeric-saffron);
+.message-copy-btn:hover {
+  opacity: 0.8;
 }
 
 .message-options-item:not(:last-child) {
@@ -2630,4 +2715,522 @@ input:checked + .slider:before {
 .automation-viewer-status::first-letter {
   /* The "●" LIVE marker reads in red while streaming. */
   color: inherit;
+}
+
+/* ============================================================
+   HERMES SPECIAL TREATMENT (gateway bot only)
+   Reply: bold name-card + rosy overlay in the HEADER BAND that
+   blooms rightward from the name; answer flows full-width, no box.
+   Cust card: rosy overlay in the BODY background (handled separately).
+   ============================================================ */
+
+/* Full-page canvas: the gateway agent message uses the whole column. */
+.message.agent-message:has(.hermes-namecard) {
+  max-width: 100%;
+  width: 100%;
+}
+
+/* The name-card becomes a full-width HEADER BAND. The rosy overlay sits
+   inside it, fading in from the right of the name. */
+.message-author-row.hermes-namecard {
+  position: relative;
+  width: 100%;
+  padding: 10px 14px;
+  gap: 11px;
+  background-color: var(--aged-cream, #f0ead8);
+  border-bottom: 1.5px solid var(--ink-black);
+  overflow: hidden;
+}
+
+/* Rosy overlay — header band, blooms rightward (left edge of the name-card
+   stays clear so avatar+name read cleanly). Image + opacity are CSS vars so
+   they're swappable and slider-adjustable. */
+.hermes-namecard-overlay {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 160px;            /* clear zone for avatar + name on the left */
+  right: 0;
+  background-image: var(--hermes-overlay-img);
+  background-repeat: no-repeat;
+  background-position: right center;
+  background-size: cover;
+  opacity: var(--hermes-overlay-opacity, 0.4);
+  pointer-events: none;
+  /* fade in from the left so it blooms out of the name-card, not a hard edge */
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 38%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 38%);
+  z-index: 0;
+}
+
+/* Keep avatar + name above the overlay. */
+.message-author-row.hermes-namecard .bot-avatar,
+.message-author-row.hermes-namecard .message-author-name {
+  position: relative;
+  z-index: 1;
+}
+
+/* Outlined avatar (the red box in the sketch) — heavier border. */
+.message-author-row.hermes-namecard .bot-avatar {
+  width: 34px;
+  height: 34px;
+  border-width: 2.5px;
+  box-shadow: 0 0 0 1.5px var(--aged-cream, #f0ead8), 2px 2px 0 var(--ink-black);
+}
+
+/* Fancy font for the name. */
+.message-author-row.hermes-namecard .message-author-name {
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-weight: 700;
+  font-size: 19px;
+  letter-spacing: 0;
+}
+
+/* De-box the answer for Hermes: no border/shadow/rotate — plain full-width
+   canvas, the answer sits clean below the header band. */
+.message.agent-message:has(.hermes-namecard) .message-bubble-agent {
+  background: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  transform: none;
+  padding: 14px 16px 18px;
+  width: 100%;
+}
+
+/* --- Hermes CUST CARD: overlay in the BODY background (header clean) --- */
+/* Opposite of the reply: roses fill the card body behind the fields, while
+   the header stays clean. */
+.bot-config-card.hermes-custcard {
+  position: relative;
+  overflow: hidden;
+}
+.hermes-custcard-overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 44px;              /* start below the header strip */
+  bottom: 0;
+  background-image: var(--hermes-overlay-img);
+  background-repeat: no-repeat;
+  background-position: center center;
+  background-size: cover;
+  opacity: var(--hermes-overlay-opacity, 0.4);
+  pointer-events: none;
+  z-index: 0;
+}
+/* Everything in the card sits above the body overlay. */
+.bot-config-card.hermes-custcard > *:not(.hermes-custcard-overlay) {
+  position: relative;
+  z-index: 1;
+}
+
+/* ── Fullscreen layout: hides the navbar banner + mobile tab bar so the
+   chat fills 100 % of the viewport. Toggled via JS; persisted in localStorage. -- */
+body.fullscreen-layout .header-banner {
+  display: none !important;
+}
+
+body.fullscreen-layout .mobile-tab-nav {
+  display: none !important;
+}
+
+/* When fullscreen, chat column fills the gap the banner used to occupy */
+body.fullscreen-layout .main-workspace {
+  grid-template-rows: 1fr;
+}
+
+/* Floating restore pill — appears only in fullscreen mode */
+.fullscreen-restore-btn {
+  display: none;
+  position: fixed;
+  top: 10px;
+  right: 12px;
+  z-index: 2000;
+  background: var(--ink-black);
+  color: var(--canvas-bg);
+  border: none;
+  border-radius: 4px;
+  padding: 4px 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+  opacity: 0.7;
+  transition: opacity 0.15s;
+}
+
+body.fullscreen-layout .fullscreen-restore-btn {
+  display: block;
+}
+
+.fullscreen-restore-btn:hover {
+  opacity: 1;
+}
+
+/* ── File Explorer Slide-in Drawer ─────────────────────────────────────── */
+/* Hidden by default; slides in from the right when .file-drawer-open is added. */
+.file-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  width: 340px;
+  max-width: 92vw;
+  height: 100vh;
+  z-index: 1500;
+  background-color: var(--canvas-bg);
+  border-left: 2.5px solid var(--ink-black);
+  box-shadow: -4px 0 0 0 var(--ink-black);
+  transform: translateX(100%);
+  transition: transform 0.22s cubic-bezier(0.4, 0, 0.2, 1);
+  display: flex;
+  flex-direction: column;
+  pointer-events: none;
+}
+
+.file-drawer.file-drawer-open {
+  transform: translateX(0);
+  pointer-events: auto;
+}
+
+.file-drawer-inner {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  padding: 16px;
+  overflow: hidden;
+}
+
+.file-drawer-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+  border-bottom: 1.5px solid var(--ink-black);
+  flex-shrink: 0;
+}
+
+/* Semi-transparent backdrop behind the drawer */
+.file-drawer-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  z-index: 1499;
+  background: rgba(0, 0, 0, 0.18);
+  pointer-events: auto;
+}
+
+.file-drawer.file-drawer-open ~ .file-drawer-backdrop,
+#file-drawer.file-drawer-open + .file-drawer-backdrop {
+  display: block;
+}
+
+/* Ops Collapsible Sections */
+.ops-collapsible-section {
+  border-top: 1.5px solid var(--ink-black);
+  margin-top: 15px;
+  padding-top: 15px;
+}
+
+.ops-collapsible-header {
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 0;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ops-collapsible-header .section-tag {
+  margin: 0;
+}
+
+.ops-collapsible-header .chevron {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-black);
+  transition: transform 0.2s ease;
+  user-select: none;
+}
+
+.ops-collapsible-section.open .ops-collapsible-header .chevron {
+  transform: rotate(180deg);
+}
+
+.ops-collapsible-content {
+  display: none;
+  margin-top: 15px;
+}
+
+.ops-collapsible-section.open .ops-collapsible-content {
+  display: block;
+}
+
+.ops-collapsible-section.open .ops-collapsible-header {
+  background-color: rgba(201, 123, 138, 0.15);
+  border-bottom: 2px solid var(--dusty-rose);
+  padding: 6px 8px;
+  border-radius: 4px 4px 0 0;
+  margin: -6px -8px 0 -8px;
+}
+
+/* Explicit dark-mode ink color overrides for navbar text glyph buttons */
+body.dark-mode #new-chat-nav-btn,
+body.dark-mode #fullscreen-btn {
+  color: var(--ink-black) !important;
+}
+
+/* --- Watch Panel Innards (Collapsible section in Operations Panel) --- */
+.watch-container {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.watch-left-pane, .watch-right-pane {
+  display: flex;
+  flex-direction: column;
+}
+
+.watch-tree-scroll {
+  height: 280px;
+  overflow-y: auto;
+  border: 1.5px solid var(--ink-black);
+  background-color: var(--card-bg);
+  padding: 12px;
+  box-shadow: 2px 2px 0px var(--ink-black);
+  background-image: var(--paper-grain);
+}
+
+.watch-execution-tree {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--ink-black);
+}
+
+.watch-empty-state {
+  opacity: 0.6;
+  font-style: italic;
+  padding: 10px;
+}
+
+/* Tree Nodes */
+.tree-node {
+  margin-left: 12px;
+  padding: 6px;
+  border: 1px dashed transparent;
+  cursor: pointer;
+  position: relative;
+  margin-bottom: 6px;
+  background-color: rgba(26, 26, 24, 0.02);
+}
+
+.tree-node:hover {
+  border-color: var(--ink-black);
+  background-color: rgba(26, 26, 24, 0.05);
+}
+
+.tree-node-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.tree-node-title {
+  font-weight: bold;
+}
+
+.tree-node-duration {
+  font-size: 9px;
+  background-color: var(--label-bg);
+  padding: 1px 4px;
+  border: 1px solid var(--ink-black);
+  margin-left: 6px;
+  font-family: var(--font-mono);
+}
+
+.tree-node-status {
+  text-transform: uppercase;
+  font-weight: 700;
+  font-size: 9px;
+}
+
+.tree-node-status.running {
+  color: var(--turmeric-saffron);
+}
+
+.tree-node-status.done {
+  color: var(--olive-green);
+}
+
+.tree-node-status.error {
+  color: var(--dusty-rose);
+}
+
+.tree-node-details {
+  display: none;
+  margin-top: 6px;
+  padding: 8px;
+  background-color: var(--input-bg);
+  border: 1px solid var(--ink-black);
+  font-size: 10px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  overflow-x: auto;
+  font-family: var(--font-mono);
+}
+
+.tree-node.expanded > .tree-node-details {
+  display: block;
+}
+
+.tree-node-children {
+  margin-left: 12px;
+  border-left: 1.5px dashed var(--ink-black);
+  padding-left: 8px;
+  margin-top: 6px;
+}
+
+/* Capability Health */
+.watch-health-table-container {
+  border: 1.5px solid var(--ink-black);
+  background-color: var(--card-bg);
+  box-shadow: 2px 2px 0px var(--ink-black);
+  background-image: var(--paper-grain);
+}
+
+.watch-health-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.watch-health-table th, .watch-health-table td {
+  border-bottom: 1.5px solid var(--ink-black);
+  padding: 8px 12px;
+  text-align: left;
+  color: var(--ink-black);
+}
+
+.watch-health-table th {
+  background-color: var(--th-bg);
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.watch-health-table tr:last-child td {
+  border-bottom: none;
+}
+
+.watch-health-table .cap-name {
+  font-weight: bold;
+}
+
+.watch-health-table .cap-diag {
+  opacity: 0.8;
+}
+
+.watch-health-log-container {
+  height: 180px;
+  overflow-y: auto;
+  border: 1.5px solid var(--ink-black);
+  background-color: var(--card-bg);
+  box-shadow: 2px 2px 0px var(--ink-black);
+  background-image: var(--paper-grain);
+  color: var(--ink-black);
+}
+
+/* --- Human-in-the-Loop Approval Card --- */
+.message.approval-card-message {
+  align-self: center;
+  max-width: 600px;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  margin-bottom: 15px;
+}
+
+.approval-card-content {
+  border: 2.5px solid var(--ink-black);
+  background-color: var(--card-bg);
+  color: var(--text-primary);
+  padding: 18px;
+  width: 100%;
+  box-shadow: 4px 4px 0px var(--ink-black);
+  background-image: var(--paper-grain);
+}
+
+.approval-card-action-box {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: bold;
+  background: var(--input-bg);
+  border: 1.5px solid var(--ink-black);
+  padding: 10px;
+  margin-bottom: 12px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+  color: var(--ink-black);
+}
+
+.approval-scope-warning {
+  border: 2px dashed var(--dusty-rose);
+  background-color: rgba(201, 123, 138, 0.08);
+  padding: 10px 14px;
+  margin-top: 12px;
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.approval-scope-warning strong {
+  color: var(--dusty-rose);
+}
+
+.approval-choices-container {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+@media (max-width: 599px) {
+  .approval-choices-container {
+    flex-direction: column;
+  }
+  .approval-choices-container button {
+    width: 100%;
+  }
+}
+
+.approval-choices-container button.approval-btn-deny {
+  border-color: var(--dusty-rose) !important;
+  box-shadow: 2px 2px 0px var(--dusty-rose);
+}
+
+.approval-choices-container button.approval-btn-deny:hover {
+  box-shadow: 3px 3px 0px var(--dusty-rose);
+}
+
+.approval-choices-container button:not(.approval-btn-deny) {
+  border-color: var(--olive-green) !important;
+  box-shadow: 2px 2px 0px var(--olive-green);
+}
+
+.approval-choices-container button:not(.approval-btn-deny):hover {
+  box-shadow: 3px 3px 0px var(--olive-green);
+}
+
+.approval-status-message {
+  margin-top: 14px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: bold;
 }

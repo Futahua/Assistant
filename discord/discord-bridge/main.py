@@ -46,14 +46,47 @@ SERVER_PASS = os.environ.get("OPENCODE_SERVER_PASSWORD", "")
 
 from pathlib import Path
 CONFIG_CACHE_FILE = Path(".active_model.json")
-MODEL_NAME = os.environ.get("OPENCODE_MODEL", "opencode/big-pickle")
 
-if CONFIG_CACHE_FILE.exists():
-    try:
-        active_cfg = json.loads(CONFIG_CACHE_FILE.read_text(encoding="utf-8"))
-        MODEL_NAME = active_cfg.get("model", MODEL_NAME)
-    except Exception:
-        pass
+# Load and merge config from .active_model.json and bot_config.json based on modification time
+def resolve_bridge_model() -> str:
+    default_model = os.environ.get("OPENCODE_MODEL", "opencode/big-pickle")
+    
+    script_dir = Path(__file__).resolve().parent
+    active_cache = script_dir / ".active_model.json"
+    bot_config_path = script_dir.parent / "bot_config.json"
+    
+    active_mtime = active_cache.stat().st_mtime if active_cache.exists() else 0.0
+    bot_config_mtime = bot_config_path.stat().st_mtime if bot_config_path.exists() else 0.0
+    
+    # 1. If active_model is newer (or bot_config doesn't exist)
+    if active_mtime > 0.0 and active_mtime >= bot_config_mtime:
+        try:
+            cfg = json.loads(active_cache.read_text(encoding="utf-8"))
+            return cfg.get("model", default_model)
+        except Exception:
+            pass
+            
+    # 2. If bot_config.json is newer (or active_model doesn't exist)
+    elif bot_config_mtime > 0.0:
+        try:
+            cfg = json.loads(bot_config_path.read_text(encoding="utf-8"))
+            bridge_cfg = cfg.get("bots", {}).get("bridge", {})
+            if bridge_cfg and bridge_cfg.get("model"):
+                return bridge_cfg.get("model")
+        except Exception:
+            pass
+            
+    # Fallback to active_model if bot_config had issues or didn't exist
+    if active_cache.exists():
+        try:
+            cfg = json.loads(active_cache.read_text(encoding="utf-8"))
+            return cfg.get("model", default_model)
+        except Exception:
+            pass
+            
+    return default_model
+
+MODEL_NAME = resolve_bridge_model()
 
 POLL_INTERVAL = 3  # seconds between polling for response
 MAX_POLLS = 60     # maximum total wait: POLL_INTERVAL * MAX_POLLS = 180s

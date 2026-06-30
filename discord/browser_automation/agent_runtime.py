@@ -370,8 +370,13 @@ class AgentRuntime:
                 if intent == AgentIntent.REFLECT:
                     continue  # Reflection happens at end of every cycle
 
-                # Execute tool
-                params = proposal.intent_params.get(intent.value, {})
+                # Execute tool. Guard: intent_params should be a dict keyed by
+                # intent, but a malformed model response can make it a list —
+                # coerce so .get() never crashes the whole research run.
+                _ip = proposal.intent_params if isinstance(proposal.intent_params, dict) else {}
+                params = _ip.get(intent.value, {})
+                if not isinstance(params, dict):
+                    params = {}
                 result = await self._execute_tool(intent, params, query)
                 self.budget.steps_used += 1
 

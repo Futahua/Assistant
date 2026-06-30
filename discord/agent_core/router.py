@@ -25,12 +25,24 @@ _CODE_HINTS = re.compile(
     r"\b(file|folder|directory|read|write|edit|patch|create a file|delete|"
     r"run|command|shell|script|code|function|repo|git|install|grep|search files)\b", re.I)
 _DESKTOP_HINTS = re.compile(
-    r"\b(open the app|desktop|notepad|settings app|window|click on screen|"
+    r"\b(open the app|desktop|settings app|window|click on screen|"
     r"native app|taskbar|start menu)\b", re.I)
+
+# A named native app is a DECISIVE desktop signal — it should win even when a
+# generic verb like "write"/"open" also trips the web/code hints (e.g. "open
+# Notepad and write a haiku" is desktop, not code). Keep this list to apps that
+# are unambiguously desktop programs, not browsers (a browser request is web).
+_DESKTOP_APPS = re.compile(
+    r"\b(notepad|file explorer|windows explorer|paint|calculator|wordpad|"
+    r"control panel|task manager|settings app|sticky notes|snipping tool|"
+    r"powerpoint|excel|word|outlook|obsidian|notion app)\b", re.I)
 
 
 def _keyword_route(request: str) -> Surface | None:
     """Fast, model-free routing for obvious requests. None if ambiguous."""
+    # A named native app overrides everything else — decisive desktop signal.
+    if _DESKTOP_APPS.search(request):
+        return "desktop"
     w = bool(_WEB_HINTS.search(request))
     c = bool(_CODE_HINTS.search(request))
     d = bool(_DESKTOP_HINTS.search(request))

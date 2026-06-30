@@ -161,7 +161,11 @@ class ResearchBrain:
                 gaps=parsed.get("gaps", []),
                 research_directions=parsed.get("research_directions", []),
                 recommended_intents=parsed.get("recommended_intents", []),
-                intent_params=parsed.get("intent_params", {}),
+                # The model sometimes returns intent_params as a LIST (or other
+                # non-dict) instead of the expected {INTENT: {...}} map. Coerce to
+                # a dict so downstream `.get()` never crashes ('list' object has
+                # no attribute 'get'). Non-dict → empty map → tools use defaults.
+                intent_params=(parsed.get("intent_params") if isinstance(parsed.get("intent_params"), dict) else {}),
                 reasoning=parsed.get("reasoning", ""),
             )
         except Exception as e:

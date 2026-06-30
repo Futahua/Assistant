@@ -1,9 +1,9 @@
 {
-  "last_report_path": "D:\\LapSlop brotherhood\\Programs\\Assistant\\HermesAI\\.hermes\\logs\\curator\\20260609-163017",
-  "last_run_at": "2026-06-09T16:30:17.849553+00:00",
-  "last_run_duration_seconds": 140.354857,
-  "last_run_summary": "auto: no changes; llm: ## Human summary of consolidation work\nI consolidated the clear prefix/domain clusters, archiving every absorbed sibling to keep the skill list small and the umbrellas discoverable.\n\n**Consolidated into new umbrella `github`:**\n- archived `…",
+  "last_report_path": "D:\\LapSlop brotherhood\\Programs\\Assistant\\HermesAI\\.hermes\\logs\\curator\\20260623-165754",
+  "last_run_at": "2026-06-23T16:57:54.342227+00:00",
+  "last_run_duration_seconds": 615.135202,
+  "last_run_summary": "auto: no changes; llm: Now let me write the final structured summary.\n\n## Curator Pass Summary\n\nI scanned all 76 agent-created/bundled skills, identified 7 consolidation clusters, and executed 11 archives. Here's what was done:\n\n### Clusters Processed\n\n1. **Absor…\narchived 4 skill(s):\n  • debugging-hermes-tui-commands → hermes-agent\n  • plan → writing-plans\n  • python-debugpy → systematic-debugging\n  • webhook-subscriptions → hermes-agent\nfull report: hermes curator status\nkeep an umbrella stable: hermes curator pin hermes-agent",
   "last_run_summary_shown_at": null,
   "paused": false,
-  "run_count": 1
+  "run_count": 3
 }

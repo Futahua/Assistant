@@ -1,6 +1,8 @@
 # Assistant Network - Current Code-Verified Workflow
 
-This document reflects the current code paths as of the latest local audit. Treat it as the source of truth when older docs disagree.
+This is the code-verified **operational reference** (how to start/stop/run the live stack, message + relay flow). For *project state and what's current/next*, the single source of truth is **[STATUS.md](STATUS.md)** — read that first.
+
+> **Desktop control note:** this doc describes desktop actuation via the Antigravity-over-CDP relay (`desktop_action_layer.py`). As of 2026-06-15 there is a newer, preferred path — Hermes's native `computer_use` Windows backend drives the desktop directly (screenshot + click + type, self-verifying). See STATUS.md → "Desktop control BUILT & PROVEN". Treat the Antigravity-CDP relay below as the legacy path.
 
 ## Source Files Checked
 

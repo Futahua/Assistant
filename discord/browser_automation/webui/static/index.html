@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;0,900;1,700&family=Lora:ital@0;1&family=Space+Grotesk:wght@500;700&family=DM+Sans:wght@500;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="style.css?v=1.5.4">
+    <link rel="stylesheet" href="style.css?v=1.9.4">
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#f0ead8">
     <script src="https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js"></script>
@@ -38,59 +38,10 @@
         <aside class="sidebar collapsed" id="sidebar">
             <div class="rainbow-strip"></div>
             <div class="padded-panel-content">
-                <div class="section-tag">[TAG_RESEARCH_LOG]</div>
-                <div class="sidebar-header" style="padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1.5px solid var(--ink-black);">
-                    <h2 style="font-family: var(--font-serif); font-weight: 900; margin: 0; font-size: 1.2rem;">Research History</h2>
-                    <div style="display: flex; gap: 8px; align-items: center;">
-                        <button class="icon-btn new-chat-btn" id="new-chat-btn" aria-label="New chat" style="font-size: 1.2rem; cursor: pointer; background: none; border: none; color: var(--text-primary);">＋</button>
-                        <button class="icon-btn close-sidebar-btn" id="close-sidebar-btn" aria-label="Close sidebar">✕</button>
-                    </div>
-                </div>
                 <div class="history-list specimen-cards-container" id="history-list" style="flex: 1; overflow-y: auto;">
                     <!-- History items populated dynamically -->
                 </div>
 
-                <!-- Live capability registry (Task 7) — consumes /api/services/status -->
-                <div class="services-status-section" style="padding-top: 12px; margin-top: 12px; border-top: 1.5px solid var(--ink-black);">
-                    <div class="section-tag">[SERVICES_STATUS]</div>
-                    <ul class="services-status-list" id="services-status-list">
-                        <li class="service-row" data-service="guardian">
-                            <span class="neon-dot service-dot" aria-hidden="true"></span>
-                            <span class="service-name">Guardian</span>
-                            <span class="service-meta"></span>
-                        </li>
-                        <li class="service-row" data-service="opencode_server">
-                            <span class="neon-dot service-dot" aria-hidden="true"></span>
-                            <span class="service-name">OpenCode Server</span>
-                            <span class="service-meta"></span>
-                        </li>
-                        <li class="service-row" data-service="screencast">
-                            <span class="neon-dot service-dot" aria-hidden="true"></span>
-                            <span class="service-name">Screencast</span>
-                            <span class="service-meta"></span>
-                        </li>
-                        <li class="service-row" data-service="gemini">
-                            <span class="neon-dot service-dot" aria-hidden="true"></span>
-                            <span class="service-name">Gemini</span>
-                            <span class="service-meta"></span>
-                        </li>
-                        <li class="service-row" data-service="chatgpt">
-                            <span class="neon-dot service-dot" aria-hidden="true"></span>
-                            <span class="service-name">ChatGPT</span>
-                            <span class="service-meta"></span>
-                        </li>
-                        <li class="service-row" data-service="claude">
-                            <span class="neon-dot service-dot" aria-hidden="true"></span>
-                            <span class="service-name">Claude</span>
-                            <span class="service-meta"></span>
-                        </li>
-                        <li class="service-row" data-service="deepseek">
-                            <span class="neon-dot service-dot" aria-hidden="true"></span>
-                            <span class="service-name">DeepSeek</span>
-                            <span class="service-meta"></span>
-                        </li>
-                    </ul>
-                </div>
 
                 <!-- Skills the agent LEARNED, awaiting the owner's one-time approval -->
                 <div class="pending-skills-section" id="pending-skills-section" style="padding-top: 12px; margin-top: 12px; border-top: 1.5px solid var(--ink-black); display:none;">
@@ -118,40 +69,46 @@
                         <line x1="3" y1="18" x2="21" y2="18"></line>
                     </svg>
                 </button>
+                <button class="icon-btn new-chat-nav-btn" id="new-chat-nav-btn" aria-label="New session" title="New session" style="background:none; border:none; cursor:pointer; font-size:1.5rem; line-height:1; color:var(--text-primary); padding:0 4px;">＋</button>
                 <div class="nav-title stencil-title">
                     <span id="nav-title-text">RESEARCH_ASSISTANT</span> <span class="stencil-outline" style="color: var(--dusty-rose)">[TRI_AGENT_V3]</span>
                 </div>
-                <div class="nav-actions" style="display:flex; gap:12px; align-items:center;">
-                    <button class="icon-btn settings-btn" id="settings-btn" aria-label="Open settings" style="background:none; border:none; cursor:pointer;">
-                        <svg class="globe-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                            <circle cx="12" cy="12" r="9"></circle>
-                            <path d="M3 12h18"></path>
-                            <path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18z"></path>
-                        </svg>
-                    </button>
+
                     <button class="icon-btn files-toggle-btn" id="files-toggle-btn" aria-label="Toggle explorer" style="background:none; border:none; cursor:pointer;">
                         <svg class="folder-icon" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                             <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"></path>
                         </svg>
                     </button>
-                    <div class="toggle-container" style="margin-right:0;">
-                        <span class="toggle-label">Research</span>
-                        <label class="switch">
-                            <input type="checkbox" id="research-toggle" checked>
-                            <span class="slider"></span>
-                        </label>
-                    </div>
+                    <button class="icon-btn fullscreen-btn" id="fullscreen-btn" aria-label="Toggle fullscreen" title="Toggle fullscreen" style="background:none; border:none; cursor:pointer; font-size:1.1rem; line-height:1; color:var(--text-primary); padding:0 4px;">⛶</button>
                     <button class="zine-action-pill" id="theme-toggle" style="font-family:var(--font-mono); font-size:9.5px; font-weight:bold;">SOOT_INK</button>
                     <span id="header-clock" style="font-family:var(--font-mono); font-size:11px; margin-left:4px;">00:00:00</span>
                     <span class="neon-dot blinking" id="live-dot" style="margin-left:4px;"></span>
-                </div>
             </header>
             
             <!-- Mobile View Tab Navigation Bar -->
             <nav class="mobile-tab-nav" id="mobile-tab-nav">
-                <button class="mobile-tab" data-view="archive">[ .DAT ] ARCHIVE</button>
-                <button class="mobile-tab active" data-view="workspace">[ .CHAT ] WORKSPACE</button>
-                <button class="mobile-tab" data-view="diag">[ .DIAG ] PROFILE</button>
+                <button class="mobile-tab" data-view="archive" aria-label="Archive">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <polyline points="21 8 21 21 3 21 3 8"></polyline>
+                        <rect x="1" y="3" width="22" height="5"></rect>
+                        <line x1="10" y1="12" x2="14" y2="12"></line>
+                    </svg>
+                    <span class="mobile-tab-text">Archive</span>
+                </button>
+                <button class="mobile-tab active" data-view="workspace" aria-label="Workspace">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+                    </svg>
+                    <span class="mobile-tab-text">Workspace</span>
+                </button>
+
+                <button class="mobile-tab" data-view="diag" aria-label="Diagnostics Profile">
+                    <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                    </svg>
+                    <span class="mobile-tab-text">Profile</span>
+                </button>
             </nav>
 
             <div class="workspace-content">
@@ -189,51 +146,14 @@
                 <section class="panel ops-panel collapsed" id="ops-panel">
                     <div class="rainbow-strip"></div>
                     <div class="padded-panel-content" style="overflow-y:auto; flex:1;">
-                        <div class="panel-header" style="padding-bottom: 8px; margin-bottom: 12px; border-bottom: 1.5px solid var(--ink-black); display:flex; justify-content:space-between; align-items:center;">
-                            <h2 style="font-family: var(--font-serif); font-weight: 900; margin: 0; font-size: 1.2rem;">File Explorer</h2>
-                            <button class="icon-btn close-ops-btn" id="close-ops-btn" style="background:none; border:none; font-size:1.1rem; cursor:pointer;">✕</button>
-                        </div>
+
 
                         <div class="ops-content">
-                            <!-- Bounded Workspace File Explorer -->
-                            <div class="ops-section explorer-section" style="margin-top: 0; padding-top: 0; border-top: none;">
-                                <div class="breadcrumbs" id="breadcrumbs">
-                                    <span class="breadcrumb-item" data-path="">This PC</span>
-                                </div>
-                                <div class="file-list-container" style="max-height: 250px; overflow-y: auto;">
-                                    <ul class="file-list" id="file-list">
-                                        <!-- File list elements rendered here -->
-                                    </ul>
-                                </div>
-                            </div>
+                            <!-- File explorer moved to the slide-in #file-drawer (opened via folder button) -->
                         </div>
 
                         <!-- Bot Network + customization (right rail on desktop, DIAG tab on mobile) -->
-                        <div class="diagnostics-section" style="border-top: 1.5px solid var(--ink-black); margin-top: 15px; padding-top: 15px;">
-                            <div class="section-tag">[BOT_NETWORK]</div>
-                            <div id="diag-bot-network-status">
-                                <!-- Rendered dynamically -->
-                            </div>
-
-                            <!-- Action triggers: restart bots / capture frames -->
-                            <div class="section-tag" style="margin-top: 18px;">[ACTION_TRIGGERS]</div>
-                            <div class="action-trigger-row">
-                                <button class="action-trigger-btn" data-restart="gateway" title="Restart Gateway">♻ GATEWAY</button>
-                                <button class="action-trigger-btn" data-restart="bridge" title="Restart Bridge">♻ BRIDGE</button>
-                                <button class="action-trigger-btn" data-restart="openclaw" title="Restart OpenClaw">♻ OPENCLAW</button>
-                                <button class="action-trigger-btn" data-restart="all" title="Restart the whole network">♻ ALL</button>
-                            </div>
-
-                            <!-- Live bot consoles: stdout/stderr streamed over WS -->
-                            <div class="section-tag" style="margin-top: 18px;">[LIVE_CONSOLE]</div>
-                            <div class="bot-console-tabs">
-                                <button class="bot-console-tab active" data-bot="bridge">BRIDGE</button>
-                                <button class="bot-console-tab" data-bot="gateway">GATEWAY</button>
-                                <button class="bot-console-tab" data-bot="openclaw">OPENCLAW</button>
-                            </div>
-                            <div id="bot-live-console" class="bot-live-console">
-                                <div class="console-entry console-empty">Waiting for console output…</div>
-                            </div>
+                        <div class="diagnostics-section">
 
                             <!-- Browser automation viewer: live CDP screencast + single-frame capture -->
                             <div class="section-tag" style="margin-top: 18px;">[AUTOMATION_VIEWER]</div>
@@ -251,27 +171,198 @@
                                 </div>
                             </div>
 
-                            <!-- Bot identity + model customization (name, pfp, model, provider) -->
-                            <div class="section-tag" style="margin-top: 18px;">[BOT_CUSTOMIZATION]</div>
-                            <div id="rail-bot-config-editor"></div>
-
-                            <!-- Generative art canvas (interactive botanical specimen) -->
-                            <div class="section-tag" style="margin-top: 18px;">[SPECIMEN_CANVAS]</div>
-                            <div class="art-canvas-wrapper" id="art-canvas-wrapper" title="Tap to mutate the specimen">
-                                <div class="sketch-grid-lines"></div>
-                                <div class="sketch-circle-alignment"></div>
-                                <svg class="plant-vector-graphic" id="art-plant-svg" viewBox="0 0 100 100" fill="none" stroke="var(--ink-black)" stroke-width="1.5">
-                                    <path d="M50 95 V25" stroke-dasharray="2 2" />
-                                    <path d="M50 75 Q30 60 20 45 Q40 45 50 65" fill="none" />
-                                    <path d="M50 60 Q70 45 80 30 Q60 30 50 50" fill="none" />
-                                    <path d="M50 45 Q35 30 25 15 Q45 20 50 35" fill="none" />
-                                    <circle cx="50" cy="20" r="4" fill="var(--dusty-rose)" />
-                                    <circle cx="20" cy="45" r="2" fill="var(--turmeric-saffron)" />
-                                    <circle cx="80" cy="30" r="2" fill="var(--turmeric-saffron)" />
-                                </svg>
-                                <span class="art-canvas-tag art-canvas-tag-bl" id="art-coord-tag">COORD: 45.2/88.1</span>
-                                <span class="art-canvas-tag art-canvas-tag-tr">GROW: TAP ✶</span>
+                            <!-- Agent Watch Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-agent-watch">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-agent-watch">
+                                    <span class="section-tag">[AGENT_WATCH]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-agent-watch">
+                                    <div class="watch-container">
+                                        <!-- Left Pane: Live Execution Tree -->
+                                        <div class="watch-left-pane">
+                                            <div class="section-tag">[LIVE_EXECUTION_TREE]</div>
+                                            <div class="watch-tree-scroll">
+                                                <div id="watch-execution-tree" class="watch-execution-tree">
+                                                    <div class="watch-empty-state">No execution events captured yet. Run a Hermes turn to see live observability logs.</div>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <!-- Right Pane: Capability Health -->
+                                        <div class="watch-right-pane">
+                                            <div class="section-tag">[CAPABILITY_HEALTH]</div>
+                                            <div class="watch-health-table-container">
+                                                <table class="watch-health-table">
+                                                    <thead>
+                                                        <tr>
+                                                            <th>Capability</th>
+                                                            <th>Status</th>
+                                                            <th>Check Result</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        <tr data-capability="computer_use">
+                                                            <td class="cap-name">computer_use</td>
+                                                            <td><span class="neon-dot online"></span> READY</td>
+                                                            <td class="cap-diag">awaiting self-diagnosis</td>
+                                                        </tr>
+                                                        <tr data-capability="browser">
+                                                            <td class="cap-name">browser</td>
+                                                            <td><span class="neon-dot online"></span> READY</td>
+                                                            <td class="cap-diag">awaiting self-diagnosis</td>
+                                                        </tr>
+                                                        <tr data-capability="spine">
+                                                            <td class="cap-name">spine</td>
+                                                            <td><span class="neon-dot online"></span> READY</td>
+                                                            <td class="cap-diag">awaiting self-diagnosis</td>
+                                                        </tr>
+                                                    </tbody>
+                                                </table>
+                                            </div>
+                                            <div class="section-tag" style="margin-top: 15px; margin-bottom: 12px;">[SELF_DIAGNOSIS_LOG]</div>
+                                            <div class="watch-health-log-container" id="watch-health-log" style="flex:1; overflow-y:auto; padding:10px;">
+                                                <div style="opacity:0.6; font-style:italic;">No diagnosis events logged yet.</div>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
+
+                            <!-- Bot Customization Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-bot-customization">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-bot-customization">
+                                    <span class="section-tag">[BOT_CUSTOMIZATION]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-bot-customization">
+                                    <div id="rail-bot-config-editor"></div>
+                                </div>
+                            </div>
+
+                            <!-- Hermes Model Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-hermes-model">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-hermes-model">
+                                    <span class="section-tag">[HERMES_MODEL]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-hermes-model">
+                                    <div class="settings-tab-pane" id="tab-hermesmodel">
+                                        <p style="font-family:var(--font-mono); font-size:11px; opacity:0.75; margin-bottom:12px;">
+                                            Switch the model that drives <strong>Hermes</strong> (the main agent).
+                                            Only providers you hold a working key for are selectable.
+                                        </p>
+                                        <div class="section-tag">[ACTIVE]</div>
+                                        <p id="hermes-active-model" style="font-family:var(--font-mono); font-size:13px; margin:4px 0 16px;">…</p>
+
+                                        <div class="section-tag">[PROVIDER]</div>
+                                        <div id="hermes-provider-list" style="display:flex; flex-direction:column; gap:6px; margin:6px 0 16px;">
+                                            <span style="opacity:0.6; font-size:12px;">loading…</span>
+                                        </div>
+
+                                        <div class="section-tag">[MODEL]</div>
+                                        <select class="settings-input" id="hermes-model-select" style="margin:6px 0 12px; width:100%;" disabled>
+                                            <option value="">— pick a provider first —</option>
+                                        </select>
+                                        <button type="button" class="settings-input" id="hermes-switch-btn" style="cursor:pointer; width:100%; margin-bottom:6px;" disabled>Switch Hermes to this model</button>
+                                        <p id="hermes-switch-status" style="font-family:var(--font-mono); font-size:12px; min-height:16px; margin:0 0 18px;"></p>
+
+                                        <div class="section-tag">[ADD / UPDATE KEY]</div>
+                                        <p style="font-family:var(--font-mono); font-size:11px; opacity:0.7; margin:4px 0 8px;">
+                                            Set an API key for the selected provider. Written to Hermes's .env, masked, never shown back.
+                                        </p>
+                                        <div style="display:flex; gap:8px; align-items:center;">
+                                            <input type="password" class="settings-input" id="hermes-key-input" placeholder="paste API key…" style="flex:1;" autocomplete="off">
+                                            <button type="button" class="settings-input" id="hermes-key-save-btn" style="cursor:pointer; white-space:nowrap;">Save key</button>
+                                        </div>
+                                        <p id="hermes-key-status" style="font-family:var(--font-mono); font-size:12px; min-height:16px; margin:6px 0 0;"></p>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- General Settings Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-general">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-general">
+                                    <span class="section-tag">[GENERAL_SETTINGS]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-general">
+                                    <div class="settings-tab-pane" id="tab-general">
+                                        <div class="settings-row">
+                                            <span>Light theme</span>
+                                            <label class="switch">
+                                                <input type="checkbox" id="setting-theme">
+                                                <span class="slider"></span>
+                                            </label>
+                                        </div>
+
+                                        <div class="settings-row">
+                                            <span>Hermes context injection</span>
+                                            <label class="switch">
+                                                <input type="checkbox" id="setting-inject-context">
+                                                <span class="slider"></span>
+                                            </label>
+                                        </div>
+                                        <div class="settings-row settings-col">
+                                            <span>App Display Name</span>
+                                            <input type="text" class="settings-input" id="setting-app-name" placeholder="RESEARCH_ASSISTANT">
+                                        </div>
+
+                                        <div class="settings-row settings-col">
+                                            <span>Hermes rosy overlay intensity <span id="hermes-overlay-opacity-val" style="opacity:0.7; font-family:var(--font-mono); font-size:11px;">40%</span></span>
+                                            <input type="range" id="setting-hermes-overlay" min="0" max="100" step="5" value="40" style="width:100%;">
+                                        </div>
+                                        <div class="settings-row settings-col">
+                                            <span>Hermes overlay image</span>
+                                            <div style="display:flex; gap:8px; align-items:center;">
+                                                <button type="button" class="settings-input" id="hermes-overlay-upload-btn" style="cursor:pointer;">Change overlay…</button>
+                                                <input type="file" id="hermes-overlay-file" accept="image/*" style="display:none;">
+                                                <span id="hermes-overlay-upload-status" style="font-family:var(--font-mono); font-size:11px; opacity:0.7;"></span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- User Profile Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-user-profile">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-user-profile">
+                                    <span class="section-tag">[USER_PROFILE]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-user-profile">
+                                    <div class="settings-tab-pane" id="tab-user">
+                                        <div class="memory-editor" id="memory-editor-USER"></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- System Learnings Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-system-learnings">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-system-learnings">
+                                    <span class="section-tag">[SYSTEM_LEARNINGS]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-system-learnings">
+                                    <div class="settings-tab-pane" id="tab-memory">
+                                        <div class="memory-editor" id="memory-editor-MEMORY"></div>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <!-- Skills Collapsible Section -->
+                            <div class="ops-collapsible-section collapsed" id="section-skills">
+                                <button class="ops-collapsible-header" type="button" aria-expanded="false" aria-controls="content-skills">
+                                    <span class="section-tag">[SKILLS_CATALOG]</span>
+                                    <span class="chevron">▼</span>
+                                </button>
+                                <div class="ops-collapsible-content" id="content-skills">
+                                    <div class="settings-tab-pane" id="tab-skills">
+                                        <input type="search" class="settings-input" id="skills-search" placeholder="Filter skills…">
+                                        <div id="skills-catalog"></div>
+                                    </div>
+                                </div>
+                            </div>
+
                         </div>
                     </div>
                 </section>
@@ -283,85 +374,35 @@
             <div class="footer-section">
                 <span class="neon-dot blinking" id="ws-indicator" style="background-color: var(--olive-green);"></span>
                 <span id="ws-status-text">SECURE DIRECTORY CONNECTED</span>
-                <span style="margin-left: 10px;" id="footer-convo-count" class="hidden-mobile">CONVERSATIONS: 0 ITEMS ACTIVE</span>
-            </div>
-            <div class="footer-section">
-                <span>ZINE_MATRIX_GRID_LOCK: S-M778 // PIN_AUTH: ON</span>
             </div>
         </footer>
     </div>
 
-    <!-- Settings Modal -->
-    <div class="settings-overlay hidden" id="settings-overlay">
-        <div class="settings-panel">
-            <div class="settings-header">
-                <h2>Settings</h2>
-                <button class="icon-btn" id="close-settings-btn" aria-label="Close settings">✕</button>
+    <!-- File Explorer Slide-in Drawer: opened by the folder icon in the navbar -->
+    <div id="file-drawer" class="file-drawer" role="dialog" aria-label="File Explorer">
+        <div class="file-drawer-inner">
+            <div class="file-drawer-header">
+                <h2 style="font-family: var(--font-serif); font-weight: 900; margin: 0; font-size: 1.1rem;">File Explorer</h2>
+                <button id="file-drawer-close" class="icon-btn" aria-label="Close file explorer" style="background:none; border:none; font-size:1.1rem; cursor:pointer;">✕</button>
             </div>
-            <div class="settings-tabs" role="tablist">
-                <button class="settings-tab active" data-tab="general">General</button>
-                <button class="settings-tab" data-tab="user">User Profile</button>
-                <button class="settings-tab" data-tab="memory">System Learnings</button>
-                <button class="settings-tab" data-tab="skills">Skills</button>
-                <button class="settings-tab" data-tab="bots">Bot Network</button>
+            <div class="breadcrumbs" id="breadcrumbs">
+                <span class="breadcrumb-item" data-path="">This PC</span>
             </div>
-            <div class="settings-body">
-                <div class="settings-tab-pane active" id="tab-general">
-                    <div class="settings-row">
-                        <span>Light theme</span>
-                        <label class="switch">
-                            <input type="checkbox" id="setting-theme">
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                    <div class="settings-row">
-                        <span>Research Mode on by default</span>
-                        <label class="switch">
-                            <input type="checkbox" id="setting-research-default">
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                    <div class="settings-row">
-                        <span>Hermes context injection</span>
-                        <label class="switch">
-                            <input type="checkbox" id="setting-inject-context">
-                            <span class="slider"></span>
-                        </label>
-                    </div>
-                    <div class="settings-row settings-col">
-                        <span>App Display Name</span>
-                        <input type="text" class="settings-input" id="setting-app-name" placeholder="RESEARCH_ASSISTANT">
-                    </div>
-                    <div class="settings-row settings-col">
-                        <span>Provider priority (comma-separated)</span>
-                        <input type="text" class="settings-input" id="setting-provider-priority" placeholder="gemini, chatgpt, claude, deepseek">
-                    </div>
-                </div>
-                <div class="settings-tab-pane" id="tab-user">
-                    <div class="memory-editor" id="memory-editor-USER"></div>
-                </div>
-                <div class="settings-tab-pane" id="tab-memory">
-                    <div class="memory-editor" id="memory-editor-MEMORY"></div>
-                </div>
-                <div class="settings-tab-pane" id="tab-skills">
-                    <input type="search" class="settings-input" id="skills-search" placeholder="Filter skills…">
-                    <div id="skills-catalog"></div>
-                </div>
-                <div class="settings-tab-pane" id="tab-bots">
-                    <p style="font-family:var(--font-mono); font-size:11px; opacity:0.75; margin-bottom:12px;">
-                        Bot status + name / photo / model customization now live in the
-                        <strong>[ .DIAG ] PROFILE</strong> panel (right rail). This tab shows the shared message bus.
-                    </p>
-                    <div class="section-tag">[MESSAGE_BUS]</div>
-                    <div class="bus-log-list" id="bus-log"></div>
-                </div>
+            <div class="file-list-container" style="flex:1; overflow-y:auto; margin-top:8px;">
+                <ul class="file-list" id="file-list">
+                    <!-- File list populated dynamically -->
+                </ul>
             </div>
         </div>
     </div>
+    <!-- Drawer backdrop (closes drawer on click) -->
+    <div id="file-drawer-backdrop" class="file-drawer-backdrop"></div>
+
+
 
     <!-- Stale-asset update banner: surfaced when a new service worker is waiting -->
     <div class="sw-update-banner hidden" id="sw-update-banner" role="status" aria-live="polite">
-        <span class="sw-update-text">⟳ NEW BUILD READY — accordion &amp; picker logic updated.</span>
+        <span class="sw-update-text">⟳ NEW BUILD READY — top-aligned non-blocking notification toast layout loaded.</span>
         <div class="sw-update-actions">
             <button type="button" class="sw-update-reload" id="sw-update-reload">RELOAD NOW</button>
             <button type="button" class="sw-update-dismiss" id="sw-update-dismiss" aria-label="Dismiss">✕</button>
@@ -421,6 +462,6 @@
             });
         }
     </script>
-    <script src="app.js?v=1.5.4"></script>
+    <script src="app.js?v=1.9.4"></script>
 </body>
 </html>

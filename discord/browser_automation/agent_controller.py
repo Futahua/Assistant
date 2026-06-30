@@ -23,6 +23,78 @@ from typing import Any, Literal
 logger = logging.getLogger(__name__)
 
 
+# -- Security: secret redaction + structure-aware truncation --
+#
+# redact_secrets()  - scrub anything that looks like a credential BEFORE
+# the text is sent to a third-party model endpoint.  Applied to AX-tree
+# snapshots, page content, and markdown extracted from pages.
+#
+# truncate_structure_aware()  - slice on newline boundaries so element
+# refs like [ref=e12] always remain intact; append a visible note so the
+# LLM knows more content exists.
+
+_SECRET_PATTERNS: list = [
+    # Generic bearer / authorization header values
+    (re.compile(r'(?i)(bearer\s+)[A-Za-z0-9\-._~+/]+=*'), r'\1<REDACTED>'),
+    # OpenAI-style sk- keys  (sk-... or sk-proj-...)
+    (re.compile(r'\bsk-[A-Za-z0-9_\-]{20,}\b'), '<REDACTED>'),
+    # OpenRouter or- keys
+    (re.compile(r'\bor-v[0-9]+-[A-Za-z0-9_\-]{20,}\b'), '<REDACTED>'),
+    # JWT tokens  (three base64url segments separated by dots)
+    (re.compile(r'\beyJ[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\.[A-Za-z0-9_\-]+\b'), '<REDACTED>'),
+    # Generic long hex API keys (32+ hex chars, standalone word)
+    (re.compile(r'\b[0-9a-fA-F]{32,}\b'), '<REDACTED>'),
+    # Generic long alphanumeric keys (40+ chars)
+    (re.compile(r'\b[A-Za-z0-9_\-]{40,}\b'), '<REDACTED>'),
+    # password= / token= / secret= / api_key= etc. in query-strings or forms
+    (re.compile(
+        r'(?i)(password|passwd|token|secret|api_key|apikey|access_token|auth)'
+        r'(=|%3D)[^&\s"\x27<>]{4,}'
+    ), r'\1=<REDACTED>'),
+    # Visa/MC/Amex card-like digit groups
+    (re.compile(r'\b(?:\d[ \-]?){13,16}\b'), '<REDACTED>'),
+    # Email addresses
+    (re.compile(r'\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b'), '<REDACTED>'),
+]
+
+
+def redact_secrets(text: str) -> str:
+    """Scrub credentials/PII from *text* before sending to a remote model.
+
+    Applies _SECRET_PATTERNS in order; each hit is replaced with the
+    literal token <REDACTED>.  Never raises -- on any unexpected error
+    the original text is returned so the agent loop is never broken.
+    """
+    if not text:
+        return text
+    try:
+        for pattern, replacement in _SECRET_PATTERNS:
+            text = pattern.sub(replacement, text)
+    except Exception as exc:
+        logger.warning("redact_secrets encountered an error (returning original): %s", exc)
+    return text
+
+
+def truncate_structure_aware(text: str, max_chars: int) -> str:
+    """Truncate *text* to at most *max_chars* on a newline boundary.
+
+    Unlike a raw slice, this ensures that structured tokens such as
+    [ref=e12] or [role=button] are never split mid-token.  A human-
+    readable note is appended so the LLM understands content was cut.
+    Returns the original string unchanged when it fits within max_chars.
+    """
+    if not text or len(text) <= max_chars:
+        return text
+    cut = text.rfind('\n', 0, max_chars)
+    if cut <= 0:
+        logger.debug(
+            "truncate_structure_aware: no newline in first %d chars; hard-cutting",
+            max_chars,
+        )
+        cut = max_chars
+    return text[:cut] + '\n[...content truncated -- scroll to see more]'
+
+
 # ---------------------------------------------------------------------------
 # Pain-point telemetry (Task 8 investigation).
 #
@@ -456,7 +528,10 @@ async def extract_accessibility_tree(page: Any) -> str:
         label = name or placeholder or value
         lines.append(f"[{el['ref']}] {el['role']}: {label}")
         count += 1
-    return "\n".join(lines)
+    raw = "\n".join(lines)
+    # Redact any credentials that ended up in element labels/values, then
+    # cap at 8000 chars on a line boundary so element refs stay intact.
+    return truncate_structure_aware(redact_secrets(raw), 8000)
 
 # ── extract_page_content ──────────────────────────────────────────────
 
@@ -472,8 +547,8 @@ async def extract_page_content(page: Any) -> str:
         except Exception:
             text = "[Could not extract page content]"
     text = re.sub(r"\n{3,}", "\n\n", text).strip()
-    if len(text) > 4000:
-        text = text[:4000] + "\n[...truncated \u2014 use scroll + extract for more]"
+    # Redact secrets then truncate on a line boundary (never mid-ref).
+    text = truncate_structure_aware(redact_secrets(text), 4000)
     return f"URL: {url}\n\n{text}"
 
 # ── build_decision_prompt ─────────────────────────────────────────────

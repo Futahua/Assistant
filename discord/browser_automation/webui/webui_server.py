@@ -6,11 +6,14 @@ import os
 import re
 import secrets
 import socket
+import subprocess
 import threading
 import urllib.parse
+import uuid
 from http import cookies as http_cookies
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 import time as _time
 import random
 import tempfile
@@ -221,6 +224,296 @@ HERMES_HOME = Path(os.environ.get(
 MEMORIES_DIR = HERMES_HOME / "memories"
 SKILLS_DIR = HERMES_HOME / "skills"
 NETWORK_STATE_FILE = WORKSPACE_ROOT / "discord" / "network_state.json"
+
+# ---------------------------------------------------------------------------
+# Hermes model bridge — the picker talks to Hermes's own model engine (provider
+# detection, live key validation, model lists, config writes) by shelling out to
+# hermes_model_bridge.py INSIDE Hermes's venv (its deps aren't in this venv).
+# Same proven oneshot-subprocess pattern as the code/desktop spine surfaces.
+# ---------------------------------------------------------------------------
+_HERMES_AGENT_ROOT = HERMES_HOME / "hermes-agent"
+
+
+def _hermes_bridge_python() -> Optional[str]:
+    for v in ("venv", ".venv"):
+        cand = _HERMES_AGENT_ROOT / v / "Scripts" / "python.exe"
+        if cand.exists():
+            return str(cand)
+    return None
+
+
+def call_hermes_model_bridge(args: list, *, stdin_text: str = "",
+                             timeout: int = 30) -> dict:
+    """Run the bridge with `args`, return parsed JSON (or {'error':...}).
+
+    args e.g. ["providers"], ["models","openrouter"], ["set_model","openrouter","X"].
+    stdin_text feeds set_key the secret without putting it on the command line.
+    """
+    py = _hermes_bridge_python()
+    if not py:
+        return {"error": f"Hermes venv python not found under {_HERMES_AGENT_ROOT}"}
+    bridge = _HERMES_AGENT_ROOT / "hermes_model_bridge.py"
+    if not bridge.exists():
+        return {"error": "hermes_model_bridge.py missing in Hermes tree"}
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(_HERMES_AGENT_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    try:
+        proc = subprocess.run(
+            [py, str(bridge)] + list(args),
+            cwd=str(_HERMES_AGENT_ROOT), env=env,
+            input=stdin_text if stdin_text else None,
+            capture_output=True, text=True, timeout=timeout,
+        )
+    except subprocess.TimeoutExpired:
+        return {"error": f"bridge timed out after {timeout}s"}
+    except Exception as e:
+        return {"error": f"bridge launch failed: {e}"}
+    out = (proc.stdout or "").strip()
+    if not out:
+        return {"error": f"bridge no output (rc={proc.returncode}): {(proc.stderr or '')[:200]}"}
+    try:
+        return json.loads(out)
+    except Exception:
+        return {"error": f"bridge bad json: {out[:200]}"}
+
+
+# Prompt wrapper that makes Hermes emit its REAL reasoning + actions taken,
+# separable from the user-facing answer. `-z` is deliberately quiet (no tool
+# previews), so we ask Hermes itself to summarize what it did. Simple line
+# markers (not angle-bracket tokens, which the model sometimes mangles).
+_HERMES_REASON_MARK = "===HERMES_REASONING==="
+_HERMES_ANSWER_MARK = "===HERMES_ANSWER==="
+
+
+def _wrap_hermes_prompt(user_prompt: str) -> str:
+    return (
+        f"{user_prompt}\n\n"
+        "----\n"
+        "After doing the task, reply in EXACTLY this format and nothing else:\n"
+        f"{_HERMES_REASON_MARK}\n"
+        "(2-5 short lines: your reasoning and the concrete actions/tools you "
+        "used — e.g. 'ran ls', 'read file X', 'searched web for Y'. If you used "
+        "no tools, say what you reasoned.)\n"
+        f"{_HERMES_ANSWER_MARK}\n"
+        "(the final answer for the user)"
+    )
+
+
+def _split_hermes_output(out: str):
+    """Return (reasoning, answer). Falls back gracefully if markers are absent."""
+    if _HERMES_ANSWER_MARK in out:
+        before, answer = out.split(_HERMES_ANSWER_MARK, 1)
+        reasoning = ""
+        if _HERMES_REASON_MARK in before:
+            reasoning = before.split(_HERMES_REASON_MARK, 1)[1]
+        # Strip any stray repeated marker lines the model may echo.
+        reasoning = "\n".join(
+            ln for ln in reasoning.splitlines()
+            if ln.strip() not in (_HERMES_REASON_MARK, _HERMES_ANSWER_MARK)
+        ).strip()
+        answer = answer.replace(_HERMES_REASON_MARK, "").replace(_HERMES_ANSWER_MARK, "").strip()
+        return reasoning, answer
+    # No markers — treat the whole thing as the answer, no reasoning.
+    return "", out.strip()
+
+
+async def ask_hermes(prompt: str, *, timeout: int = 180):
+    """Ask the REAL Hermes agent. Returns (reasoning, answer).
+
+    The Gateway bot === Hermes. Runs `hermes -m ... -z` in Hermes's own venv
+    (its deps, config, tools, memory). Async so the ~tens-of-seconds call never
+    blocks the web server's event loop. The prompt is wrapped so Hermes emits
+    its real reasoning + actions taken, which we split out for the thinking panel.
+
+    Proven (Step 0, 2026-06-15): plain question → correct answer in ~19s (free model).
+    """
+    py = _hermes_bridge_python()
+    if not py:
+        return "", f"[Hermes unavailable: venv python not found under {_HERMES_AGENT_ROOT}]"
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(_HERMES_AGENT_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            py, "-m", "hermes_cli.main", "-z", _wrap_hermes_prompt(prompt),
+            cwd=str(_HERMES_AGENT_ROOT), env=env,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except Exception:
+            pass
+        return "", f"[Hermes timed out after {timeout}s]"
+    except Exception as e:
+        return "", f"[Hermes launch failed: {e}]"
+    out = (stdout or b"").decode("utf-8", errors="replace").strip()
+    if proc.returncode != 0:
+        err = (stderr or b"").decode("utf-8", errors="replace").strip()[:300]
+        return "", f"[Hermes error (rc={proc.returncode}): {err or out[:300]}]"
+    if not out:
+        return "", "[Hermes returned no output]"
+    return _split_hermes_output(out)
+
+
+# ── Approval bridge (Web UI ↔ Hermes subprocess) ──────────────────────────
+# A dangerous command inside a streaming Hermes run blocks the agent thread and
+# emits {"ev":"pending_approval",...} on stdout. We relay that to the browser as
+# a WS approval card; the owner's tap arrives at the SYNC POST handler, which must
+# write the response back to THIS subprocess's stdin (resolve runs inside the
+# child — see APPROVAL_FLOW_DESIGN.md). This registry bridges the two: it maps a
+# per-run session_key to the subprocess's stdin + the event loop, so the sync
+# handler can schedule a thread-safe stdin write onto the async loop.
+_approval_runs: dict = {}            # session_key → {"stdin": StreamWriter, "loop": AbstractEventLoop}
+_approval_runs_lock = threading.Lock()
+
+
+def submit_approval_decision(session_key: str, decision: str) -> dict:
+    """Called by the POST handler (sync thread) when the owner taps a card.
+
+    Schedules a one-line {"approval_response":{choice}} write onto the matching
+    subprocess's stdin via the loop it was spawned on. The child's stdin-reader
+    then calls resolve_gateway_approval LOCALLY, unblocking the agent.
+    """
+    with _approval_runs_lock:
+        rec = _approval_runs.get(session_key)
+    if not rec:
+        return {"ok": False, "error": "no active run for that session"}
+    decision = (decision or "deny").strip().lower()
+    if decision not in ("once", "session", "always", "deny"):
+        decision = "deny"
+    stdin = rec.get("stdin")
+    loop = rec.get("loop")
+    if stdin is None or loop is None:
+        return {"ok": False, "error": "run has no writable stdin"}
+    line = json.dumps({"approval_response": {"choice": decision}}) + "\n"
+
+    def _write():
+        try:
+            stdin.write(line.encode("utf-8"))
+        except Exception:
+            pass
+
+    try:
+        loop.call_soon_threadsafe(_write)
+    except Exception as e:
+        return {"ok": False, "error": f"could not deliver decision: {e}"}
+    return {"ok": True, "decision": decision}
+
+
+async def stream_hermes(prompt: str, *, timeout: int = 240):
+    """Async generator: spawn hermes_stream_runner.py and YIELD each live event
+    (NDJSON line) the moment it arrives — Hermes's real reasoning, tool actions,
+    and answer deltas, streamed token-by-token. Stage 2 of real streaming.
+
+    Yields dicts: {"ev": "reasoning"|"thinking"|"tool_start"|"tool_done"|
+                   "answer_delta"|"answer"|"done"|"error"|"pending_approval", ...}.
+    Proven (Stage 1, 2026-06-15): events arrive incrementally, not at the end.
+    """
+    py = _hermes_bridge_python()
+    if not py:
+        yield {"ev": "error", "text": "Hermes venv python not found"}
+        return
+    runner = _HERMES_AGENT_ROOT / "hermes_stream_runner.py"
+    if not runner.exists():
+        yield {"ev": "error", "text": "hermes_stream_runner.py missing"}
+        return
+    # A per-run gateway session key turns this run into an interactive approval
+    # context (the runner reads HERMES_GATEWAY_SESSION and routes dangerous
+    # commands to the owner via a card instead of denying outright).
+    session_key = "webui-" + uuid.uuid4().hex
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(_HERMES_AGENT_ROOT) + os.pathsep + env.get("PYTHONPATH", "")
+    env["PYTHONUNBUFFERED"] = "1"
+    env["HERMES_GATEWAY_SESSION"] = session_key
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            py, str(runner),
+            cwd=str(_HERMES_AGENT_ROOT), env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+    except Exception as e:
+        yield {"ev": "error", "text": f"stream launch failed: {e}"}
+        return
+
+    # Register the run so the POST handler can deliver an approval decision to
+    # THIS subprocess's stdin.
+    loop = asyncio.get_running_loop()
+    with _approval_runs_lock:
+        _approval_runs[session_key] = {"stdin": proc.stdin, "loop": loop}
+
+    # Feed the prompt as ONE json line — and KEEP stdin OPEN so the parent can
+    # later write approval-response lines to it.
+    try:
+        proc.stdin.write((json.dumps({"prompt": prompt}) + "\n").encode("utf-8"))
+        await proc.stdin.drain()
+    except Exception:
+        pass
+
+    # While the run is parked on an approval, the agent emits no events — so we
+    # must NOT apply the normal idle timeout (it would kill a run that's legitimately
+    # waiting for the owner's tap). Track that state and use a generous wait while
+    # waiting for approval; the engine itself owns the 300s approval timeout (→deny).
+    awaiting_approval = False
+    try:
+        while True:
+            read_timeout = None if awaiting_approval else timeout
+            try:
+                if read_timeout is None:
+                    line = await proc.stdout.readline()
+                else:
+                    line = await asyncio.wait_for(proc.stdout.readline(), timeout=read_timeout)
+            except asyncio.TimeoutError:
+                yield {"ev": "error", "text": f"stream timed out after {timeout}s"}
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                return
+            if not line:
+                break
+            s = line.decode("utf-8", errors="replace").strip()
+            if not s:
+                continue
+            try:
+                ev = json.loads(s)
+            except Exception:
+                # Non-JSON line (stray hermes log) — ignore.
+                continue
+            kind = ev.get("ev")
+            if kind == "pending_approval":
+                # Park the idle timeout and tag the event with the session key so
+                # the card can echo it back on the POST.
+                awaiting_approval = True
+                ev["session_key"] = session_key
+            elif awaiting_approval and kind in ("tool_start", "tool_done", "answer_delta",
+                                                "answer", "reasoning", "done", "error"):
+                # The run resumed after a decision — restore the idle timeout.
+                awaiting_approval = False
+            yield ev
+    finally:
+        # On any exit (including the browser disconnecting mid-wait), tell the
+        # child to DENY anything still pending so it can't hang to the 300s timeout,
+        # then unregister and reap.
+        try:
+            if proc.stdin and not proc.stdin.is_closing():
+                proc.stdin.write(
+                    (json.dumps({"approval_response": {"choice": "deny", "resolve_all": True}}) + "\n").encode("utf-8")
+                )
+                await proc.stdin.drain()
+                proc.stdin.close()
+        except Exception:
+            pass
+        with _approval_runs_lock:
+            _approval_runs.pop(session_key, None)
+        try:
+            await proc.wait()
+        except Exception:
+            pass
 
 # Live bot-console log sources. Bots are launched detached (WMI Win32_Process),
 # so we cannot attach to their stdout pipes — instead we tail their log files
@@ -820,6 +1113,69 @@ def _push_console_ring(bot: str, lines: list) -> None:
 def console_snapshot() -> dict:
     """Recent buffered console lines per bot, for newly connected clients."""
     return {bot: list(lines) for bot, lines in _bot_console_ring.items()}
+
+
+# ── Agent event stream (watch panel) ──────────────────────────────────────
+# The Hermes runtime's webui_relay observer plugin appends execution events
+# (sessions, turns, api calls, tool calls, sub-agents) as JSON lines to a shared
+# file under HERMES_HOME. We tail it and broadcast each event over WS as
+# `agent_event` for the watch panel. (Cross-process bridge: the Web UI venv does
+# not import the Hermes package — same pattern as the bot-console tailer.)
+AGENT_EVENTS_FILE = HERMES_HOME / "webui" / "agent_events.jsonl"
+_agent_events_offset = 0
+
+
+def _read_new_agent_events() -> list:
+    """Return newly appended event dicts since the last read (handles truncation)."""
+    global _agent_events_offset
+    try:
+        if not AGENT_EVENTS_FILE.exists():
+            return []
+        size = AGENT_EVENTS_FILE.stat().st_size
+        if size < _agent_events_offset:
+            # File was truncated/rotated — restart from the top.
+            _agent_events_offset = 0
+        if size == _agent_events_offset:
+            return []
+        with AGENT_EVENTS_FILE.open("r", encoding="utf-8", errors="replace") as fh:
+            fh.seek(_agent_events_offset)
+            chunk = fh.read()
+            _agent_events_offset = fh.tell()
+        events = []
+        for line in chunk.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                events.append(json.loads(line))
+            except json.JSONDecodeError:
+                continue  # partial line; will be re-read once complete
+        return events
+    except Exception as e:
+        logger.debug("agent-events read failed: %s", e)
+        return []
+
+
+async def agent_events_tail_loop(poll_interval: float = 0.5) -> None:
+    """Background task: tail the agent-events JSONL and broadcast each event."""
+    global _agent_events_offset
+    # Prime the offset to end-of-file so we only stream NEW events on connect
+    # (the panel backfills recent history via a separate request if it wants it).
+    try:
+        if AGENT_EVENTS_FILE.exists():
+            _agent_events_offset = AGENT_EVENTS_FILE.stat().st_size
+    except Exception:
+        _agent_events_offset = 0
+    while True:
+        try:
+            events = _read_new_agent_events()
+            for ev in events:
+                await broadcast({"type": "agent_event", "event": ev})
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            logger.debug("agent-events tail iteration failed: %s", e)
+        await asyncio.sleep(poll_interval)
 
 
 async def bot_console_tail_loop(poll_interval: float = 1.5) -> None:
@@ -1972,6 +2328,30 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
                 self.send_error(500, f"Server Error: {e}")
             return
 
+        # --- Hermes model picker (provider-agnostic, credential-aware) ---
+        # GET /api/hermes/active     -> {provider, model, base_url}
+        # GET /api/hermes/providers  -> [{id,label,has_key,status,env_vars}]
+        # GET /api/hermes/validate?provider=X -> {provider,status,detail}
+        # GET /api/hermes/models?provider=X   -> {provider, models:[{id,label,tag}]}
+        elif path == "/api/hermes/active":
+            self._send_json(200, call_hermes_model_bridge(["active"]))
+            return
+        elif path == "/api/hermes/providers":
+            self._send_json(200, call_hermes_model_bridge(["providers"]))
+            return
+        elif path == "/api/hermes/validate":
+            prov = (query.get("provider", [""])[0] or "").strip()
+            if not prov:
+                self.send_error(400, "provider required"); return
+            self._send_json(200, call_hermes_model_bridge(["validate", prov], timeout=15))
+            return
+        elif path == "/api/hermes/models":
+            prov = (query.get("provider", [""])[0] or "").strip()
+            if not prov:
+                self.send_error(400, "provider required"); return
+            self._send_json(200, call_hermes_model_bridge(["models", prov], timeout=20))
+            return
+
         # 8. API: Serve a bot's uploaded avatar image
         elif path == "/api/botconfig/avatar":
             bot = (query.get("bot", [""])[0] or "").lower()
@@ -2030,6 +2410,24 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
             self._handle_bots_restart()
             return
 
+        # Owner approval for a dangerous command in a running Hermes turn. The
+        # card sent {session_key, decision}; we deliver the decision to that
+        # subprocess's stdin (resolve runs inside the child — see APPROVAL_FLOW_DESIGN.md).
+        if path == "/api/gateway/approval":
+            try:
+                clen = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(clen) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                self._send_json(400, {"ok": False, "error": "Invalid request body"})
+                return
+            sk = (body.get("session_key") or "").strip()
+            decision = (body.get("decision") or "").strip().lower()
+            if not sk:
+                self._send_json(400, {"ok": False, "error": "session_key required"})
+                return
+            self._send_json(200, submit_approval_decision(sk, decision))
+            return
+
         # Owner consent gate: approve/reject a pending (newly-learned) skill.
         if path == "/api/skills/pending":
             try:
@@ -2054,6 +2452,42 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
 
         if path == "/api/botconfig/test":
             self._handle_botconfig_test()
+            return
+
+        # --- Hermes model picker writes (auth-gated above) ---
+        # POST /api/hermes/model  {provider, model} -> switch Hermes's active model
+        if path == "/api/hermes/model":
+            try:
+                clen = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(clen) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                self._send_json(400, {"ok": False, "error": "Invalid request body"}); return
+            prov = (body.get("provider") or "").strip()
+            model = (body.get("model") or "").strip()
+            if not prov or not model:
+                self._send_json(400, {"ok": False, "error": "provider and model required"}); return
+            self._send_json(200, call_hermes_model_bridge(["set_model", prov, model]))
+            return
+
+        # POST /api/hermes/overlay  (multipart image) -> replace the rosy overlay.
+        if path == "/api/hermes/overlay":
+            self._handle_hermes_overlay_upload()
+            return
+
+        # POST /api/hermes/key  {provider, key} -> store a provider API key + revalidate.
+        # The key is passed to the bridge via STDIN, never on the command line.
+        if path == "/api/hermes/key":
+            try:
+                clen = int(self.headers.get("Content-Length", 0))
+                body = json.loads(self.rfile.read(clen) or b"{}")
+            except (ValueError, json.JSONDecodeError):
+                self._send_json(400, {"ok": False, "error": "Invalid request body"}); return
+            prov = (body.get("provider") or "").strip()
+            key = (body.get("key") or "").strip()
+            if not prov or not key:
+                self._send_json(400, {"ok": False, "error": "provider and key required"}); return
+            self._send_json(200, call_hermes_model_bridge(
+                ["set_key", prov], stdin_text=key, timeout=20))
             return
 
         if path == "/api/botconfig/avatar":
@@ -2136,6 +2570,50 @@ class WebUIHTTPHandler(SimpleHTTPRequestHandler):
         # Touch the config so the cache invalidates and the new pfpUrl is emitted.
         _BOT_CONFIG_CACHE.update(data=None, mtime=0.0)
         self._send_json(200, bot_config_public_view())
+
+    def _handle_hermes_overlay_upload(self):
+        """Replace the Hermes rosy overlay image (static/assets/rosy-overlay.png)."""
+        content_type = self.headers.get("Content-Type", "")
+        if "multipart/form-data" not in content_type:
+            self._send_json(400, {"ok": False, "error": "Expected multipart/form-data"}); return
+        boundary_match = re.search(r'boundary="?([^";]+)"?', content_type)
+        if not boundary_match:
+            self._send_json(400, {"ok": False, "error": "Missing multipart boundary"}); return
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except ValueError:
+            content_length = 0
+        if content_length <= 0:
+            self._send_json(400, {"ok": False, "error": "Empty upload"}); return
+        if content_length > 8 * 1024 * 1024:  # 8MB cap for the overlay
+            self._send_json(413, {"ok": False, "error": "Image too large (8MB max)"}); return
+        body = self.rfile.read(content_length)
+        boundary = boundary_match.group(1).encode("utf-8")
+        content = None
+        for raw_part in body.split(b"--" + boundary):
+            part = raw_part
+            if part.startswith(b"\r\n"):
+                part = part[2:]
+            if part.endswith(b"\r\n"):
+                part = part[:-2]
+            if part in (b"", b"--") or b"\r\n\r\n" not in part:
+                continue
+            raw_headers, payload = part.split(b"\r\n\r\n", 1)
+            if 'filename="' in raw_headers.decode("utf-8", "replace"):
+                content = payload
+                break
+        if content is None:
+            self._send_json(400, {"ok": False, "error": "No image file in upload"}); return
+        try:
+            assets_dir = Path(__file__).resolve().parent / "static" / "assets"
+            assets_dir.mkdir(parents=True, exist_ok=True)
+            # Always store as the canonical rosy-overlay.png the CSS var points at.
+            with open(assets_dir / "rosy-overlay.png", "wb") as f:
+                f.write(content)
+        except Exception as e:
+            logger.exception("Overlay save failed")
+            self._send_json(500, {"ok": False, "error": f"Failed to save: {e}"}); return
+        self._send_json(200, {"ok": True})
 
     def _handle_botconfig_test(self):
         import urllib.request
@@ -2685,6 +3163,7 @@ async def handle_spine_request(prompt: str):
         from agent_core.router import route_and_run
         from agent_core.web_surface import WebSurface
         from agent_core.code_surface import CodeSurface
+        from agent_core.desktop_surface import DesktopSurface
         from ..opencode_client import OpenCodeClient
     except Exception as e:
         await broadcast({"type": "error", "message": f"Spine unavailable: {e}"})
@@ -2719,6 +3198,10 @@ async def handle_spine_request(prompt: str):
     if shared_browser_mgr is not None:
         surfaces["web"] = WebSurface(shared_browser_mgr)
     surfaces["code"] = CodeSurface(cwd=str(WORKSPACE_ROOT))
+    # Desktop = the third hand: Hermes's proven computer_use Windows backend,
+    # delegated as a oneshot (same pattern as code). Needs no browser/server,
+    # only Hermes's venv — so it's always offered; it self-reports readiness.
+    surfaces["desktop"] = DesktopSurface()
 
     # Stream each step's narration live into the chat bubble.
     async def on_trace(step_trace):
@@ -2920,6 +3403,16 @@ async def run_single_bot_turn(prompt: str, research_mode: bool = True,
     from ..agent_runtime import AgentRuntime
 
     bot_key = (bot or "gateway").lower()
+
+    # GATEWAY === the real Hermes agent (full toolset + the approval gate). It must
+    # ALWAYS run via stream_hermes, never the browser research-planner path — that
+    # path only reasons/reports and never executes Hermes's tools, so the approval
+    # card could never fire and "do real work" prompts only got described, not done.
+    # Forcing research_mode off for gateway routes it down the stream_hermes branch
+    # below. (Browsing still works — Hermes has its own browser tools; and the
+    # web-research path remains available to the other bots / explicit research.)
+    if bot_key == "gateway":
+        research_mode = False
     bot_configs = {
         "gateway": {
             "name": "gateway",
@@ -3003,6 +3496,94 @@ async def run_single_bot_turn(prompt: str, research_mode: bool = True,
 
             if bot_key == "openclaw":
                 answer = await query_cerebras_direct(local_prompt)
+            elif bot_key == "gateway":
+                # GATEWAY === Hermes. Stream the REAL Hermes agent LIVE — its
+                # reasoning, tool actions, and answer arrive token-by-token via
+                # hermes_stream_runner and are broadcast as they happen. Bridge +
+                # OpenClaw stay as companions on their existing backends below.
+                last_state["logs"] = []          # clear the old fake log lines
+                last_state["steps"]["LOCAL_AGENT"]["message"] = "Hermes is thinking…"
+                await broadcast({"type": "state", "state": last_state})
+
+                reasoning_buf = []   # streamed reasoning tokens
+                answer_buf = []      # streamed answer tokens
+                _loop = asyncio.get_running_loop()
+                _last_state_bcast = 0.0
+                STATE_THROTTLE = 0.15   # ≥150ms between panel updates (no strobe)
+                has_error = False
+
+                async def _maybe_bcast_state(force=False):
+                    nonlocal _last_state_bcast
+                    now_t = _loop.time()
+                    if force or (now_t - _last_state_bcast) >= STATE_THROTTLE:
+                        _last_state_bcast = now_t
+                        await broadcast({"type": "state", "state": last_state})
+
+                async for ev in stream_hermes(local_prompt, timeout=240):
+                    kind = ev.get("ev")
+                    if kind == "reasoning":
+                        reasoning_buf.append(ev.get("text", ""))
+                        last_state["logs"] = ["".join(reasoning_buf)]
+                        await _maybe_bcast_state()           # throttled — no flash
+                    elif kind == "thinking":
+                        last_state["steps"]["LOCAL_AGENT"]["message"] = ev.get("text", "thinking…")[:80]
+                        await _maybe_bcast_state()
+                    elif kind == "tool_start":
+                        last_state["logs"].append(f"→ {ev.get('name','tool')}({ev.get('args','')[:60]})")
+                        await _maybe_bcast_state(force=True)  # actions: show immediately
+                    elif kind == "tool_done":
+                        last_state["logs"].append(f"✓ {ev.get('name','tool')}")
+                        await _maybe_bcast_state(force=True)
+                    elif kind == "pending_approval":
+                        # Hermes wants the owner's go-ahead for a dangerous command.
+                        # Surface it as an approval card. The card echoes session_key
+                        # + decision back to POST /api/gateway/approval.
+                        _cmd = ev.get("command", "")
+                        _desc = ev.get("description", "dangerous command")
+                        _always_scope = (
+                            f"Always allow: {_desc} — applies to every matching command, "
+                            "this run and all future runs (persisted)."
+                        )
+                        await broadcast({
+                            "type": "approval_request",
+                            "session_key": ev.get("session_key", ""),
+                            "action": _cmd,
+                            "target": "",
+                            "reason": f"Hermes wants to run this to continue the task ({_desc}).",
+                            "consequence": "Denying blocks this command; the run continues without it (or stops if it can't).",
+                            "scope_note": _always_scope,
+                            "choices": ev.get("choices", ["once", "session", "always", "deny"]),
+                        })
+                        last_state["logs"].append(f"⏸ awaiting approval: {_cmd[:60]}")
+                        await _maybe_bcast_state(force=True)
+                    elif kind == "answer_delta":
+                        answer_buf.append(ev.get("text", ""))
+                        await broadcast({"type": "answer_delta", "text": ev.get("text", ""),
+                                         "bot": bot_cfg["name"]})
+                    elif kind == "answer":
+                        if not answer_buf:
+                            answer_buf.append(ev.get("text", ""))
+                    elif kind == "error":
+                        has_error = True
+                        last_state["logs"].append(f"error: {ev.get('text','')[:120]}")
+                        await _maybe_bcast_state(force=True)
+                answer = "".join(answer_buf).strip() or "(no answer)"
+                # Mark complete + send ONE final 'answer' to finalize the streamed
+                # card (freeze timer, collapse panel, persist). Then RETURN so we
+                # do NOT fall through to the shared completion broadcast below —
+                # that double-send was rendering the answer twice (duplicate card).
+                last_state["steps"]["LOCAL_AGENT"]["status"] = "error" if has_error else "success"
+                last_state["steps"]["LOCAL_AGENT"]["duration"] = round(
+                    asyncio.get_running_loop().time() - now, 1)
+                last_state["step"] = "error" if has_error else "complete"
+                await broadcast({
+                    "type": "answer",
+                    "answer": answer,
+                    "bot": bot_cfg["name"],
+                    "files": extract_file_outputs(answer),
+                    "state": last_state,
+                })
+                return answer
             else:
                 client = OpenCodeClient.from_config(browser_mgr.config, model_name=model_name)
                 messages = await client.complete(
@@ -3484,6 +4065,10 @@ async def start_webui_server(browser_mgr_instance=None):
     # 2. Start the live bot-console tailer (streams bot log lines over WS).
     console_task = asyncio.create_task(bot_console_tail_loop())
 
+    # 2b. Start the agent-event tailer (streams Hermes execution events for the
+    #     watch panel: sessions, turns, api/tool calls, sub-agents).
+    agent_events_task = asyncio.create_task(agent_events_tail_loop())
+
     # 3. Start WebSocket Server
     try:
         async with websockets.serve(ws_handler, "0.0.0.0", WS_PORT):
@@ -3492,7 +4077,10 @@ async def start_webui_server(browser_mgr_instance=None):
             await asyncio.Future()
     finally:
         console_task.cancel()
+        agent_events_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await console_task
+        with contextlib.suppress(asyncio.CancelledError):
+            await agent_events_task
         with contextlib.suppress(Exception):
             await screencast_manager.stop()

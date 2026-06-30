@@ -1018,6 +1018,221 @@ Full design notes, the exact emitted strings, and testing pitfalls:
 
 **Refactor-safety pattern (POSIX-equivalence guard):** when you extract inline logic into a helper that adds Windows/platform-specific behavior, keep a `_legacy_<name>` oracle function in the test file that's a verbatim copy of the old code, then parametrize-diff against it. Example: `tests/tools/test_code_execution_windows_env.py::TestPosixEquivalence`. This locks in the invariant that POSIX behavior is bit-for-bit identical and makes any future drift fail loudly with a clear diff.
 
+### Promotional path: Local skill → in-repo skill
+
+If you find yourself re-using a user-local skill (`~/.hermes/skills/...`) across multiple projects, consider promoting it into the hermes-agent repo. Rules:
+- Prefer referencing only **in-repo** skills from in-repo skills.
+- If a frequently-referenced skill lives only in `~/.hermes/skills/`, promote it.
+- New in-repo skills live under `skills/<category>/<name>/SKILL.md` (use `write_file` — `skill_manage(action='create')` does NOT target the repo tree).
+
+See `references/skill-authoring-guide.md` for the full guide including validator constraints, peer-matched structure, and editing workflows.
+
+---
+
+## Authoring In-Repo Skills
+
+*(Absorbed from: `hermes-agent-skill-authoring`)*
+
+### When to author in-repo
+
+- User asks you to add a skill "in this branch / repo / commit"
+- You're committing a reusable workflow that should ship with hermes-agent
+- You're editing an existing skill under `skills/<category>/<name>/`
+
+### Required frontmatter
+
+```yaml
+---
+name: my-skill-name               # lowercase, hyphens, ≤64 chars
+description: Use when <trigger>. <one-line behavior>.
+version: 1.0.0
+author: Hermes Agent
+license: MIT
+metadata:
+  hermes:
+    tags: [short, descriptive, tags]
+    related_skills: [other-skill, another-skill]
+---
+```
+
+Hard requirements enforced by the validator (`tools/skill_manager_tool.py::_validate_frontmatter`):
+- First bytes are `---` (no leading blank line, no BOM before it)
+- Closes with `\n---\n` before the body
+- `name` present, `description` present (≤ 1024 chars)
+- Body present after closing `---`
+- Full SKILL.md ≤ 100,000 chars (~36k tokens)
+
+### Peer-matched structure
+
+```
+# <Title>
+
+## Overview
+One or two paragraphs.
+
+## When to Use
+- Trigger bullets
+- "Don't use for:" counter-triggers
+
+## Body sections
+- Quick-reference tables
+- Exact commands
+- Hermes-specific recipes
+
+## Common Pitfalls
+Numbered list of mistakes + fixes.
+
+## Verification Checklist
+- [ ] checkbox list
+```
+
+Peer skills in `software-development/` sit at 8–14k chars. Aim for that range; if you're pushing 20k, split into `references/*.md`.
+
+### Workflow
+
+1. **Survey peers** in the target category.
+2. **Check validator constraints** if unsure.
+3. **Draft** with `write_file` to `skills/<category>/<name>/SKILL.md`.
+4. **Validate locally** with the Python snippet above.
+5. **Git add + commit**.
+6. **Note:** the current session's skill loader is cached — `skill_view` won't see a new skill until a fresh session.
+
+### Common pitfalls
+
+| # | Pitfall | Fix |
+|---|---------|-----|
+| 1 | Using `skill_manage(action='create')` for in-repo | Use `write_file` instead — it targets the repo tree. |
+| 2 | Leading whitespace before `---` | Validator checks `content.startswith("---")`. |
+| 3 | Description too generic | Trigger-class descriptions beat task descriptions: "Use when debugging X" > "Debug X". |
+| 4 | Omitting author/license/metadata | Not enforced, but every peer has it. |
+| 5 | Duplicating a peer skill | `ls skills/<category>/` first; prefer extending. |
+| 6 | Reference to user-local skills only | Works for you, breaks for fresh clones. Prefer in-repo references. |
+| 7 | Expecting current session to see new skill | Won't; verify in a fresh session. |
+
+---
+
+## Hermes Container Supervision (s6-overlay)
+
+*(Absorbed from: `hermes-s6-container-supervision`)*
+
+Load this section when working on the Hermes Docker image's s6-overlay supervision tree — adding services, debugging per-profile gateway lifecycle, or understanding the container boot flow.
+
+### Architecture at a glance
+
+```
+/init                                  ← PID 1 (s6-overlay v3.2.3.0)
+├── cont-init.d
+│   ├── 01-hermes-setup                ← docker/stage2-hook.sh
+│   │   ├── UID/GID remap
+│   │   ├── chown /opt/data
+│   │   ├── chown /opt/data/profiles (every boot)
+│   │   ├── seed .env / config.yaml / SOUL.md
+│   │   └── skills_sync.py
+│   └── 02-reconcile-profiles
+│       ├── chown /run/service (hermes-writable)
+│       └── walk profiles → recreate slots → auto-start prior_state==running
+│
+├── s6-rc.d (static services in /etc/s6-overlay/s6-rc.d/)
+│   ├── main-hermes/run    ← exec sleep infinity (no-op slot)
+│   └── dashboard/run      ← if HERMES_DASHBOARD=1
+│
+├── /run/service (s6-svscan watches; tmpfs)
+│   └── gateway-<name>/    ← per-profile runtime slot
+│       ├── type, run, down, log/
+│
+└── CMD (main program)    ← /opt/hermes/docker/main-wrapper.sh
+```
+
+### Why Architecture B (CMD as main program)
+
+- `cont-init.d` scripts receive no CMD args → stage2 hook can't pass user args
+- `/run/s6/basedir/bin/halt` does NOT propagate the exit code → container always exits 143
+- Solution: `ENTRYPOINT [\"/init\", \"/opt/hermes/docker/main-wrapper.sh\"]`
+
+Trade-off: main hermes is unsupervised (matches pre-s6 tini behavior). Dashboard + per-profile gateways are supervised.
+
+### Quick recipes
+
+```sh
+# Verify s6 is PID 1
+docker exec <c> sh -c 'cat /proc/1/comm; readlink /proc/1/exe'
+
+# Inspect profile gateway state
+docker exec <c> /command/s6-svstat /run/service/gateway-<name>
+
+# Bring service up/down
+docker exec <c> /command/s6-svc -u/-d/-t /run/service/gateway-<name>
+
+# Watch reconciler log
+docker exec <c> tail -n 50 /opt/data/logs/container-boot.log
+```
+
+### Common pitfalls
+
+| Symptom | Root cause | Fix |
+|---------|-----------|-----|
+| `command not found` in docker exec | `/command/` not on PATH | Always use `/command/s6-svstat` etc. |
+| `PermissionError` on profile dir | Root-owned dir from `docker exec` | Reconcile chowns on boot; use `--user hermes` |
+| Service exits with code 1 | Profile not configured (no model/auth) | `hermes -p <profile> setup` first |
+| Container exits 143 | Someone called `halt` or `s6-halt` | Let CMD (main-wrapper.sh) exit normally |
+
+### Key files
+
+| Path | Role |
+|------|------|
+| `docker/stage2-hook.sh` | UID remap, chown, seed, skills sync |
+| `docker/cont-init.d/02-reconcile-profiles` | Restores profile gateways on boot |
+| `docker/main-wrapper.sh` | Container CMD; routes args |
+| `docker/s6-rc.d/dashboard/run` | Conditional dashboard service |
+| `hermes_cli/service_manager.py` | `S6ServiceManager` class |
+| `hermes_cli/container_boot.py` | `reconcile_profile_gateways()` |
+
+---
+
+## Windows Native WebUI Setup
+
+*(Absorbed from: `hermes-webui-windows-native-setup`)*
+
+Use this section when the user needs to run Hermes WebUI directly on Windows without WSL or Docker. The stock `bootstrap.py` path blocks native Windows; the documented alternative is a manual venv + direct server launch.
+
+### Prerequisites
+
+- Python 3.14+ (3.11–3.14 work; 3.14 confirmed)
+- Git-Bash/MSYS for POSIX-style paths
+- No `ensure_supported_platform()` override needed when bypassing bootstrap
+
+### Step-by-step
+
+```bash
+# 1. Pick your Python
+PY=\"C:/Users/admin/AppData/Local/Python/pythoncore-3.14-64/python.exe\"
+
+# 2. Create venv (unset PYTHONHOME first!)
+env -u PYTHONHOME -u PYTHONPATH "$PY" -m venv .venv
+
+# 3. Install deps
+.venv/Scripts/python.exe -m pip install --quiet -r requirements.txt
+
+# 4. Launch server
+HERMES_HOME="$HOME/.hermes" HERMES_WEBUI_STATE_DIR="$HOME/.hermes/webui" \
+  .venv/Scripts/python.exe -u server.py
+```
+
+Server listens on `http://127.0.0.1:8787`. Health check: `curl -s http://127.0.0.1:8787/health`.
+
+### Known issues
+
+| Issue | Fix |
+|-------|-----|
+| `AssertionError: SRE module mismatch` | `env -u PYTHONHOME -u PYTHONPATH` — see `references/pythonmanager-contamination.md` |
+| Permission errors on `~/.hermes` | `HERMES_SKIP_CHMOD=1` or `HERMES_HOME_MODE=0640` |
+| `docker exec` root-owned files | Use `--user hermes` or rely on stage2 chown sweep |
+| Bootstrap blocks Windows | It does; use manual flow above or Docker Compose |
+
+### Python-manager contamination
+
+When `PYTHONHOME` points at a uv-managed Python 3.11 Lib directory, even Python 3.14 inherits the contaminated stdlib. See `references/pythonmanager-contamination.md` for the exact reproduction and `env -u` fix.
+
 ### Commit Conventions
 
 ```

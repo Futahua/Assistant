@@ -18,9 +18,10 @@
     let skillsCatalogData = null;
     let currentLogsData = [];
     let activePopup = null;
+    let observedSessions = {};
 
     // Settings (persisted in localStorage)
-    const defaultSettings = { lightTheme: false, researchModeDefault: true, providerPriority: '', injectContext: true, appDisplayName: 'RESEARCH_ASSISTANT' };
+    const defaultSettings = { lightTheme: false, researchModeDefault: true, injectContext: true, appDisplayName: 'RESEARCH_ASSISTANT' };
     let settings = { ...defaultSettings };
     try {
         settings = { ...defaultSettings, ...JSON.parse(localStorage.getItem('webui_settings') || '{}') };
@@ -312,6 +313,14 @@
     function collapseAllThinking() { closeAllAnalysis(); }
 
     document.addEventListener('click', closeActivePopup);
+    // Click the reasoning chip/panel to toggle it open/closed inline. Marks it
+    // user-toggled so the auto-expand logic stops overriding the user's choice.
+    document.addEventListener('click', (e) => {
+        const wrap = e.target.closest('.thinking-container-wrapper');
+        if (!wrap) return;
+        wrap.classList.toggle('analysis-open');
+        wrap.dataset.userToggled = '1';
+    });
     // Tapping anywhere outside an agent bubble / its menu collapses open analysis.
     document.addEventListener('click', (e) => {
         if (e.target.closest('.thinking-container-wrapper')) return;
@@ -320,71 +329,42 @@
         closeAllAnalysis();
     });
 
-    function showBubbleOptions(bubble, event, isUser = false) {
-        closeActivePopup();
-
-        const popup = document.createElement('div');
-        popup.className = 'message-options-popup';
-        
-        if (isUser) {
-            const copyBtn = document.createElement('button');
-            copyBtn.className = 'message-options-item';
-            copyBtn.textContent = '📋 Copy Prompt';
-            copyBtn.addEventListener('click', () => {
-                const textContentEl = bubble.querySelector('.message-text-content');
-                const textToCopy = textContentEl ? textContentEl.textContent : bubble.textContent.trim();
-                navigator.clipboard.writeText(textToCopy).then(() => {
-                    showNotification('Prompt copied to clipboard');
-                }).catch(err => {
-                    console.error('Failed to copy text: ', err);
-                });
-                closeActivePopup();
+    function copyToClipboard(text) {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            return navigator.clipboard.writeText(text).catch(err => {
+                console.warn('Modern clipboard API failed, trying fallback:', err);
+                return copyToClipboardFallback(text);
             });
-            popup.appendChild(copyBtn);
-        } else {
-            const thinkingContainer = bubble.querySelector('.thinking-container-wrapper');
-            
-            // Only offer "View Analysis" when this bot actually produced logs/steps.
-            const hasAnalysis = thinkingContainer && thinkingContainer.querySelector('.thinking-analysis-panel');
-            if (hasAnalysis) {
-                const isOpen = thinkingContainer.classList.contains('analysis-open');
-                const viewAnalysisBtn = document.createElement('button');
-                viewAnalysisBtn.className = 'message-options-item';
-                viewAnalysisBtn.textContent = isOpen ? '🙈 Hide Analysis' : '🔍 View Analysis';
-                viewAnalysisBtn.addEventListener('click', () => {
-                    if (!isOpen) {
-                        closeAllAnalysis();
-                        thinkingContainer.classList.add('analysis-open');
-                    } else {
-                        thinkingContainer.classList.remove('analysis-open');
-                    }
-                    closeActivePopup();
-                });
-                popup.appendChild(viewAnalysisBtn);
-            }
-            
-            const copyBtn = document.createElement('button');
-            copyBtn.className = 'message-options-item';
-            copyBtn.textContent = '📋 Copy Response';
-            copyBtn.addEventListener('click', () => {
-                const answerContainer = bubble.querySelector('.answer-container');
-                const textToCopy = answerContainer ? answerContainer.textContent : '';
-                navigator.clipboard.writeText(textToCopy).then(() => {
-                    showNotification('Response copied to clipboard');
-                }).catch(err => {
-                    console.error('Failed to copy text: ', err);
-                });
-                closeActivePopup();
-            });
-            popup.appendChild(copyBtn);
         }
-
-        popup.style.left = `${event.pageX}px`;
-        popup.style.top = `${event.pageY}px`;
-        
-        document.body.appendChild(popup);
-        activePopup = popup;
+        return copyToClipboardFallback(text);
     }
+
+    function copyToClipboardFallback(text) {
+        return new Promise((resolve, reject) => {
+            try {
+                const textArea = document.createElement('textarea');
+                textArea.value = text;
+                textArea.style.position = 'fixed';
+                textArea.style.top = '0';
+                textArea.style.left = '0';
+                textArea.style.opacity = '0';
+                document.body.appendChild(textArea);
+                textArea.focus();
+                textArea.select();
+                const successful = document.execCommand('copy');
+                document.body.removeChild(textArea);
+                if (successful) {
+                    resolve();
+                } else {
+                    reject(new Error('Fallback copy failed'));
+                }
+            } catch (err) {
+                reject(err);
+            }
+        });
+    }
+
+
 
     window.toggleMessageCollapse = function(btn) {
         const wrapper = btn.closest('.collapsible-message-wrapper');
@@ -466,22 +446,14 @@
         menuBtn: document.getElementById('menu-btn'),
         closeSidebarBtn: document.getElementById('close-sidebar-btn'),
         filesToggleBtn: document.getElementById('files-toggle-btn'),
-        closeOpsBtn: document.getElementById('close-ops-btn'),
         opsPanel: document.getElementById('ops-panel'),
         historyList: document.getElementById('history-list'),
         sendBtn: document.getElementById('send-btn'),
-        researchToggle: document.getElementById('research-toggle'),
-        newChatBtn: document.getElementById('new-chat-btn'),
         attachBtn: document.getElementById('attach-btn'),
         fileInput: document.getElementById('file-input'),
         fileBadges: document.getElementById('file-badges'),
         chatPanel: document.getElementById('chat-panel'),
-        settingsBtn: document.getElementById('settings-btn'),
-        settingsOverlay: document.getElementById('settings-overlay'),
-        closeSettingsBtn: document.getElementById('close-settings-btn'),
         settingTheme: document.getElementById('setting-theme'),
-        settingResearchDefault: document.getElementById('setting-research-default'),
-        settingProviderPriority: document.getElementById('setting-provider-priority'),
         settingInjectContext: document.getElementById('setting-inject-context'),
         settingAppName: document.getElementById('setting-app-name'),
         skillsSearch: document.getElementById('skills-search'),
@@ -631,10 +603,6 @@
         const sortedConvos = Object.values(conversations).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
 
         const totalConvos = sortedConvos.length;
-        const footerCount = document.getElementById('footer-convo-count');
-        if (footerCount) {
-            footerCount.textContent = `CONVERSATIONS: ${totalConvos} ITEMS ACTIVE`;
-        }
         updateStorageGauge();
 
         if (sortedConvos.length === 0) {
@@ -874,9 +842,17 @@
                 <div class="message-timestamp">
                     ${timeStr}
                 </div>
+                <button class="message-copy-btn" title="Copy prompt" aria-label="Copy prompt">
+                    <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path>
+                        <rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect>
+                    </svg>
+                </button>
                 ${collapsibleHtml}
             </div>
         `;
+        const bubble = msgDiv.querySelector('.message-bubble-user');
+        if (bubble) bubble.dataset.rawText = text;
         elements.messagesContainer.appendChild(msgDiv);
         scrollToBottom(elements.messagesContainer);
 
@@ -898,6 +874,109 @@
         scrollToBottom(elements.messagesContainer);
     }
 
+    function renderApprovalCard(data) {
+        const msgDiv = document.createElement('div');
+        msgDiv.className = 'message approval-card-message';
+        
+        const labelMap = {
+            once: "Just this once",
+            session: "This session",
+            always: "Always allow",
+            deny: "Deny"
+        };
+        
+        let scopeNoteHtml = '';
+        if (data.choices && data.choices.includes('always') && data.scope_note) {
+            scopeNoteHtml = `
+                <div class="approval-scope-warning">
+                    <strong>⚠️ SAFETY WARNING:</strong> ${escapeHtml(data.scope_note)}
+                </div>
+            `;
+        }
+        
+        const targetHtml = data.target ? `<div style="font-size: 11px; opacity: 0.8; margin-top: 4px;">Target: <code>${escapeHtml(data.target)}</code></div>` : '';
+        
+        msgDiv.innerHTML = `
+            <div class="approval-card-content">
+                <div class="section-tag" style="margin-bottom: 8px; background-color: var(--ink-black); color: var(--canvas-bg);">[APPROVAL_REQUIRED]</div>
+                <div class="approval-card-action-box">
+                    Action: <code>${escapeHtml(data.action)}</code>
+                    ${targetHtml}
+                </div>
+                <div style="margin-bottom: 8px; font-size: 12.5px; line-height: 1.5;">
+                    <strong>Reason:</strong> ${escapeHtml(data.reason)}
+                </div>
+                <div style="margin-bottom: 12px; font-size: 12.5px; line-height: 1.5;">
+                    <strong>Consequence of denial:</strong> ${escapeHtml(data.consequence)}
+                </div>
+                ${scopeNoteHtml}
+                <div class="approval-choices-container">
+                    <!-- Choices buttons will be appended here -->
+                </div>
+                <div class="approval-status-message" style="display: none;"></div>
+            </div>
+        `;
+        
+        const choicesContainer = msgDiv.querySelector('.approval-choices-container');
+        const statusMessage = msgDiv.querySelector('.approval-status-message');
+        
+        if (data.choices && data.choices.length) {
+            data.choices.forEach(choice => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = `zine-action-pill approval-btn-${choice}`;
+                btn.textContent = labelMap[choice] || choice;
+                
+                btn.addEventListener('click', () => {
+                    const allBtns = choicesContainer.querySelectorAll('button');
+                    allBtns.forEach(b => {
+                        b.disabled = true;
+                        b.style.opacity = '0.5';
+                        b.style.cursor = 'not-allowed';
+                    });
+                    
+                    statusMessage.style.display = 'block';
+                    statusMessage.textContent = 'Sending decision…';
+                    
+                    fetch('/api/gateway/approval', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ session_key: data.session_key, decision: choice })
+                    })
+                    .then(response => {
+                        if (!response.ok) {
+                            throw new Error(`HTTP error ${response.status}`);
+                        }
+                        return response.json();
+                    })
+                    .then(res => {
+                        const decisionLabel = labelMap[choice] || choice;
+                        if (choice === 'deny') {
+                            statusMessage.innerHTML = `<span style="color: var(--dusty-rose);">✗ Denied (${decisionLabel})</span>`;
+                        } else {
+                            statusMessage.innerHTML = `<span style="color: var(--olive-green);">✓ Approved (${decisionLabel})</span>`;
+                        }
+                        choicesContainer.style.display = 'none';
+                    })
+                    .catch(err => {
+                        console.error('Failed to submit approval decision:', err);
+                        allBtns.forEach(b => {
+                            b.disabled = false;
+                            b.style.opacity = '1';
+                            b.style.cursor = 'pointer';
+                        });
+                        statusMessage.innerHTML = `<span style="color: var(--dusty-rose);">Error: Failed to send decision. Try again.</span>`;
+                    });
+                });
+                
+                choicesContainer.appendChild(btn);
+            });
+        }
+        
+        elements.messagesContainer.appendChild(msgDiv);
+        scrollToBottom(elements.messagesContainer);
+    }
+
     function appendFileCards(container, files) {
         if (!container || !files || !files.length) return;
         const wrap = document.createElement('div');
@@ -909,13 +988,31 @@
             nameSpan.className = 'file-card-name';
             nameSpan.textContent = `📄 ${file.name}`;
             nameSpan.title = file.path;
+            
+            const actionsDiv = document.createElement('div');
+            actionsDiv.style.display = 'flex';
+            actionsDiv.style.gap = '8px';
+            actionsDiv.style.alignItems = 'center';
+
+            const previewBtn = document.createElement('button');
+            previewBtn.className = 'file-card-preview';
+            previewBtn.textContent = 'Preview';
+            previewBtn.addEventListener('click', (e) => {
+                e.preventDefault();
+                previewFile(file.path, file.name);
+            });
+
             const dlBtn = document.createElement('a');
             dlBtn.className = 'file-card-download';
             dlBtn.textContent = 'Download';
             dlBtn.href = `/api/download?path=${encodeURIComponent(file.path)}`;
             dlBtn.setAttribute('download', file.name);
+            
+            actionsDiv.appendChild(previewBtn);
+            actionsDiv.appendChild(dlBtn);
+
             card.appendChild(nameSpan);
-            card.appendChild(dlBtn);
+            card.appendChild(actionsDiv);
             wrap.appendChild(card);
         });
         container.appendChild(wrap);
@@ -942,24 +1039,15 @@
         const statusIcon = status === 'complete' ? '✅' : (status === 'error' || status === 'cancelled' ? '❌' : '⏳');
         const statusText = getThinkingStatusText(steps, status);
 
+        // No more "🤖 LOCAL_AGENT 11.2s" step-card bloat. The substance is the
+        // reasoning + actions in the logs body below. We keep ONE small live
+        // timer line (it ticks while running, freezes at the final total) —
+        // driven by the .thinking-live-timer element (see live-tick logic).
         let stepsHtml = '';
-        const stepEntries = Object.entries(steps);
-        if (stepEntries.length > 0) {
-            stepsHtml = '<div class="thinking-steps" style="display:flex; flex-direction:column; gap:6px; margin-bottom:10px;">';
-            stepEntries.forEach(([stepName, stepData]) => {
-                const duration = stepData.duration ? stepData.duration.toFixed(1) : '0.0';
-                stepsHtml += `
-                    <div class="thinking-step-card ${stepData.status || ''}" id="inline-step-${stepName}" style="display:flex; justify-content:space-between; align-items:center; border: 1px dashed var(--border-color); padding: 4px 8px; font-family: var(--font-mono); font-size:10px;">
-                        <div class="thinking-step-info">
-                            <span class="thinking-step-emoji">${stepData.emoji || '⚙️'}</span>
-                            <span class="thinking-step-name">${stepName}</span>
-                        </div>
-                        <span class="thinking-step-time">${duration}s</span>
-                    </div>
-                `;
-            });
-            stepsHtml += '</div>';
-        }
+        const running = status !== 'complete' && status !== 'error' && status !== 'cancelled';
+        // Final elapsed = max step duration if present (set when run completes).
+        let finalSecs = 0;
+        Object.values(steps || {}).forEach(s => { if (s.duration) finalSecs = Math.max(finalSecs, s.duration); });
 
         let logsHtml = '';
         if (logs && logs.length > 0) {
@@ -971,22 +1059,85 @@
             logsHtml = `<div class="thinking-logs-console"><div class="console-entry"><span class="console-prompt">&gt;</span><span>Console idle...</span></div></div>`;
         }
 
-        // The whole analysis panel is hidden by default via CSS on
-        // .thinking-container-wrapper. "View Analysis" toggles .analysis-open
-        // to reveal it; the inner content is always laid out (no inline
-        // Show/Hide buttons cluttering the answer bubble).
+        // Collapsed → a single small "Expand" affordance (clickable to open).
+        // Expanded → ONLY the reasoning + actions taken (no THINKING_LOGS title,
+        // no status pill, no chrome). The substance, nothing else.
+        const timerHtml = `
+            <div class="thinking-timer-row" style="font-family:var(--font-mono); font-size:10px; opacity:0.7; margin-bottom:8px;">
+                <span class="thinking-live-timer" data-running="${running ? '1' : '0'}" data-final="${finalSecs.toFixed(1)}">${running ? '0.0' : finalSecs.toFixed(1)}s</span>
+                ${running ? ' · thinking…' : ''}
+            </div>`;
         return `
             <div class="thinking-analysis-panel">
                 <div class="thinking-title-bar">
-                    <span>${statusIcon} THINKING_LOGS::CONSOLE</span>
-                    <span class="thinking-status-pill">${escapeHtml(statusText)}</span>
+                    <span class="thinking-collapsed-label">${statusIcon} Expand</span>
                 </div>
                 <div class="thinking-details">
+                    ${timerHtml}
                     ${stepsHtml}
                     ${logsHtml}
                 </div>
             </div>
         `;
+    }
+
+    // Live-tick timer: every running thinking-timer counts up from when it
+    // first appeared; freezes at its data-final the moment the run completes
+    // (data-running flips to "0", re-rendered by renderThinkingHtml).
+    const _timerStarts = new WeakMap();
+    setInterval(() => {
+        document.querySelectorAll('.thinking-live-timer').forEach(el => {
+            if (el.getAttribute('data-running') === '1') {
+                if (!_timerStarts.has(el)) _timerStarts.set(el, performance.now());
+                const secs = (performance.now() - _timerStarts.get(el)) / 1000;
+                el.textContent = secs.toFixed(1) + 's';
+            } else {
+                // Frozen — show the real final total.
+                const f = parseFloat(el.getAttribute('data-final') || '0');
+                if (f > 0) el.textContent = f.toFixed(1) + 's';
+            }
+        });
+    }, 100);
+
+    // Finalize a message's thinking panel when the run completes: freeze its
+    // live timer at the elapsed total, collapse the panel back to its "Expand"
+    // chip, and drop any lingering typing indicator. Fixes the "panel left
+    // running with dots and no answer" dangling state.
+    // Sweep the message container and kill ANY orphan loading state — bouncing
+    // typing dots (.agent-typing-indicator) and a still-running live timer — that
+    // a per-element finalize missed. Called on cancel/error so the bubble can never
+    // be left "bubbling" no matter which code path created the loader.
+    function clearOrphanLoaders() {
+        const container = elements.messagesContainer;
+        if (!container) return;
+        container.querySelectorAll('.agent-typing-indicator').forEach(el => el.remove());
+        container.querySelectorAll('[data-streaming="1"]').forEach(el => {
+            delete el.dataset.streaming;
+        });
+        container.querySelectorAll('.thinking-live-timer[data-running="1"]').forEach(t => {
+            const shown = (t.textContent || '').trim();
+            t.setAttribute('data-running', '0');
+            if (shown && shown !== '0.0s') t.setAttribute('data-final', shown.replace('s', ''));
+        });
+    }
+
+    function finalizeThinkingPanel(msgDiv) {
+        if (!msgDiv) return;
+        const timer = msgDiv.querySelector('.thinking-live-timer');
+        if (timer && timer.getAttribute('data-running') === '1') {
+            // Freeze at whatever it currently reads (the live elapsed).
+            const shown = (timer.textContent || '').trim();
+            timer.setAttribute('data-running', '0');
+            if (shown && shown !== '0.0s') timer.setAttribute('data-final', shown.replace('s', ''));
+        }
+        const wrap = msgDiv.querySelector('.thinking-container-wrapper');
+        if (wrap) {
+            wrap.classList.remove('analysis-open');     // collapse to "Expand"
+            wrap.dataset.userToggled = '1';             // stop auto-open re-expanding it
+        }
+        const typing = msgDiv.querySelector('.agent-typing-indicator');
+        if (typing) typing.remove();
+        msgDiv.classList.remove('active-thinking');
     }
 
     function ensureAgentPlaceholder(bot = null) {
@@ -1044,6 +1195,13 @@
         timeEl.textContent = new Date().toLocaleTimeString();
         contentDiv.appendChild(timeEl);
 
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'message-copy-btn';
+        copyBtn.title = 'Copy response';
+        copyBtn.setAttribute('aria-label', 'Copy response');
+        copyBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect></svg>`;
+        contentDiv.appendChild(copyBtn);
+
         const thinkingDiv = document.createElement('div');
         thinkingDiv.className = 'thinking-container-wrapper';
         contentDiv.appendChild(thinkingDiv);
@@ -1068,10 +1226,27 @@
     }
 
     // Builds the <avatar + name> row shown above an agent bubble.
+    // The gateway bot IS Hermes — it gets the special name-card + rosy overlay
+    // treatment (header band on replies). Other bots render plain.
+    function isHermesBot(bot) {
+        return (bot || '').toLowerCase() === 'gateway';
+    }
+
     function buildAuthorRow(bot) {
         const ident = getBotIdentity(bot);
         const row = document.createElement('div');
         row.className = 'message-author-row';
+        if (isHermesBot(bot)) {
+            row.classList.add('hermes-namecard');
+            // The rosy overlay lives in the header band, blooming rightward from
+            // the name-card. Opacity is driven by the --hermes-overlay-opacity
+            // CSS var (settings slider). The image is swappable via the
+            // --hermes-overlay-img var (defaults to the bundled asset).
+            const overlay = document.createElement('div');
+            overlay.className = 'hermes-namecard-overlay';
+            overlay.setAttribute('aria-hidden', 'true');
+            row.appendChild(overlay);
+        }
         const avatar = document.createElement('div');
         renderAvatarInto(avatar, (bot || '').toLowerCase());
         const name = document.createElement('span');
@@ -1084,12 +1259,45 @@
     }
 
     function updateThinkingBlock(steps, logs, status, bot = null) {
+        const isDone = status === 'complete' || status === 'error' || status === 'cancelled';
+        // Don't spawn a NEW empty placeholder for a state update that arrives
+        // after the answer already finalized (the "dangling empty card" bug).
+        if (isDone && !liveAgentMessageElement) { updateDiagnosticsPanel(); return; }
         const msgDiv = ensureAgentPlaceholder(bot);
         const thinkingDiv = msgDiv.querySelector('.thinking-container-wrapper');
-        if (thinkingDiv) {
-            // Re-rendering the inner HTML preserves the .analysis-open class on
-            // the wrapper, so an opened panel stays open across log updates.
+        if (!thinkingDiv) { updateDiagnosticsPanel(); return; }
+
+        const running = status !== 'complete' && status !== 'error' && status !== 'cancelled';
+        const panelExists = !!thinkingDiv.querySelector('.thinking-analysis-panel');
+
+        if (!panelExists) {
+            // First render only — build the panel once.
             thinkingDiv.innerHTML = renderThinkingHtml(steps, logs, status);
+        } else {
+            // Panel already exists — UPDATE IN PLACE (no full re-render). This is
+            // the fix for the epileptic flash: rebuilding innerHTML on every
+            // streamed token strobed the blue card and reset the live timer.
+            // Only the log body (reasoning text) changes per token.
+            const console_ = thinkingDiv.querySelector('.thinking-logs-console');
+            if (console_) {
+                const lines = (logs || []).map(line =>
+                    `<div class="console-entry"><span class="console-prompt">&gt;</span><span>${escapeHtml(line)}</span></div>`
+                ).join('') || '<div class="console-entry"><span class="console-prompt">&gt;</span><span>…</span></div>';
+                console_.innerHTML = lines;
+            }
+            // Reflect completion: flip the timer to frozen so it stops ticking.
+            if (!running) {
+                const timer = thinkingDiv.querySelector('.thinking-live-timer');
+                if (timer) timer.setAttribute('data-running', '0');
+            }
+        }
+
+        // Auto-expand while deep+running; collapse when done (unless user toggled).
+        const stepCount = steps ? Object.keys(steps).length : 0;
+        const deep = stepCount >= 2 || (logs && logs.length > 0);
+        if (!thinkingDiv.dataset.userToggled) {
+            if (deep && running) thinkingDiv.classList.add('analysis-open');
+            else if (!running) thinkingDiv.classList.remove('analysis-open');
         }
         updateDiagnosticsPanel();
         scrollToBottom(elements.messagesContainer);
@@ -1133,10 +1341,71 @@
         }, speed);
     }
 
-    function typewriteAnswerInPlaceholder(text, save = true, files = null, bot = null) {
+    // Stream the answer token-by-token into the live bubble as deltas arrive.
+    // Accumulates raw text on the element and re-renders markdown each delta,
+    // with a trailing cursor. The final 'answer' message reconciles the text.
+    function appendAnswerDelta(delta, bot = null) {
+        if (!delta) return;
         const msgDiv = ensureAgentPlaceholder(bot);
         const answerDiv = msgDiv.querySelector('.answer-container');
         if (!answerDiv) return;
+        const contentDiv = msgDiv.querySelector('.message-bubble-agent');
+        // Mark this card as owned by the live stream so the final 'answer' and
+        // any late 'state' reconcile into THIS card (never spawn a duplicate).
+        msgDiv.dataset.streaming = '1';
+        liveAgentMessageElement = msgDiv;
+        if (isTypewriterActive && skipTypewriterFunc) skipTypewriterFunc();
+        msgDiv.classList.remove('active-thinking');
+        const typingEl = msgDiv.querySelector('.agent-typing-indicator');
+        if (typingEl) typingEl.remove();
+        const prev = answerDiv.dataset.streamRaw || '';
+        const next = prev + delta;
+        answerDiv.dataset.streamRaw = next;
+        if (contentDiv) contentDiv.dataset.rawText = next;
+        answerDiv.innerHTML = formatMarkdown(next) + '<span class="typewriter-cursor">|</span>';
+        scrollToBottom(elements.messagesContainer);
+    }
+
+    function typewriteAnswerInPlaceholder(text, save = true, files = null, bot = null) {
+        // If a stream is in progress, ALWAYS reconcile into that exact card —
+        // never let ensureAgentPlaceholder spawn a duplicate (the double-card bug).
+        let msgDiv;
+        if (liveAgentMessageElement && liveAgentMessageElement.dataset.streaming === '1'
+            && document.body.contains(liveAgentMessageElement)) {
+            msgDiv = liveAgentMessageElement;
+        } else {
+            msgDiv = ensureAgentPlaceholder(bot);
+        }
+        const answerDiv = msgDiv.querySelector('.answer-container');
+        if (!answerDiv) return;
+        const contentDiv = msgDiv.querySelector('.message-bubble-agent');
+        if (contentDiv) contentDiv.dataset.rawText = text;
+        // Idempotent: if this card was already finalized, do nothing (a late
+        // duplicate 'answer'/'state' must not re-render or re-typewrite).
+        if (msgDiv.dataset.finalized === '1') return;
+
+        // If we streamed this answer via deltas, finalize in place — no re-typewriting.
+        if (answerDiv.dataset.streamRaw || msgDiv.dataset.streaming === '1') {
+            answerDiv.innerHTML = formatMarkdown(text || answerDiv.dataset.streamRaw || '');
+            enhanceCodeBlocks(answerDiv);
+            delete answerDiv.dataset.streamRaw;
+            delete msgDiv.dataset.streaming;
+            msgDiv.dataset.finalized = '1';
+            msgDiv.classList.remove('active-thinking');
+            const t = msgDiv.querySelector('.agent-typing-indicator'); if (t) t.remove();
+            if (bot && !msgDiv.querySelector('.message-author-row')) msgDiv.insertBefore(buildAuthorRow(bot), msgDiv.firstChild);
+            if (files && files.length) appendFileCards(msgDiv.querySelector('.message-content'), files);
+            finalizeThinkingPanel(msgDiv);   // freeze timer + collapse the panel
+            if (save && activeConversationId && conversations[activeConversationId]) {
+                conversations[activeConversationId].messages = conversations[activeConversationId].messages || [];
+                conversations[activeConversationId].messages.push({
+                    sender: 'agent', text: text, timestamp: new Date().toISOString(), bot: bot
+                });
+                saveConversations();
+            }
+            liveAgentMessageElement = null;
+            return;
+        }
 
         msgDiv.classList.remove('active-thinking');
         const typingEl = msgDiv.querySelector('.agent-typing-indicator');
@@ -1154,6 +1423,7 @@
             const rawText = text;
             const renderedHtml = answerDiv.innerHTML;
             answerDiv.innerHTML = wrapCollapsibleContent(renderedHtml, rawText, false);
+            finalizeThinkingPanel(msgDiv);   // freeze timer + collapse panel
             liveAgentMessageElement = null;
             updateDiagnosticsPanel();
         });
@@ -1186,11 +1456,19 @@
 
         const contentDiv = document.createElement('div');
         contentDiv.className = 'message-content message-bubble-agent';
+        contentDiv.dataset.rawText = text;
 
         const timeEl = document.createElement('div');
         timeEl.className = 'message-timestamp';
         timeEl.textContent = timestamp ? new Date(timestamp).toLocaleTimeString() : new Date().toLocaleTimeString();
         contentDiv.appendChild(timeEl);
+
+        const copyBtn = document.createElement('button');
+        copyBtn.className = 'message-copy-btn';
+        copyBtn.title = 'Copy response';
+        copyBtn.setAttribute('aria-label', 'Copy response');
+        copyBtn.innerHTML = `<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"></path><rect x="8" y="2" width="8" height="4" rx="1" ry="1"></rect></svg>`;
+        contentDiv.appendChild(copyBtn);
 
         if ((steps && Object.keys(steps).length > 0) || (logs && logs.length > 0) || stepStatus) {
             const thinkingHtml = renderThinkingHtml(steps || {}, logs || [], stepStatus || 'complete', isLatest);
@@ -1602,7 +1880,7 @@
         const wsUrl = wsOverride || `${wsProto}//${wsHost}:5001`;
         updateStatus('connecting');
         socket = new WebSocket(wsUrl);
-        socket.onopen = () => { updateStatus('online'); reconnectDelay = 1000; if (reconnectTimeout) { clearTimeout(reconnectTimeout); reconnectTimeout = null; } if (typeof fetchServicesStatus === 'function') fetchServicesStatus(); };
+        socket.onopen = () => { updateStatus('online'); reconnectDelay = 1000; if (reconnectTimeout) { clearTimeout(reconnectTimeout); reconnectTimeout = null; } };
         socket.onmessage = (event) => { handleWebSocketMessage(JSON.parse(event.data)); };
         socket.onclose = (event) => {
             if (event.code === 4001) { window.location.href = '/login'; return; }
@@ -1645,11 +1923,12 @@
     function handleWebSocketMessage(data) {
         if (data.type === 'sync') { handleStateSync(data.state); if (data.consoles) seedBotConsoles(data.consoles); if (data.screencast) applyScreencastStatus(data.screencast); }
         else if (data.type === 'state') handleStateUpdate(data.state);
+        else if (data.type === 'answer_delta') appendAnswerDelta(data.text || '', data.bot || null);
         else if (data.type === 'answer') { typewriteAnswerInPlaceholder(data.answer, true, data.files || null, data.bot || null); if (data.state) handleStateUpdate(data.state); }
-        else if (data.type === 'error') { appendSystemMessage(`Error: ${data.message}`); if (data.state) handleStateUpdate(data.state); }
+        else if (data.type === 'error') { if (liveAgentMessageElement) finalizeThinkingPanel(liveAgentMessageElement); appendSystemMessage(`Error: ${data.message}`); if (data.state) handleStateUpdate(data.state); }
+        else if (data.type === 'agent_event') handleAgentEvent(data.event);
+        else if (data.type === 'approval_request') renderApprovalCard(data);
         // ── Bot Network Consolidation (Task 7) ──────────────────────────────
-        else if (data.type === 'bot_console') appendBotConsoleLines(data.bot, data.lines || []);
-        else if (data.type === 'consoles_snapshot') seedBotConsoles(data.consoles || {});
         else if (data.type === 'browser_frame') renderBrowserFrame(data);
         else if (data.type === 'browser_frame_error') setAutomationViewerStatus(data.message || 'Capture failed.', true);
         else if (data.type === 'action_result') handleActionResult(data);
@@ -1745,6 +2024,24 @@
         currentStepsData = state.steps || {};
         updateThinkingBlock(currentStepsData, state.logs || [], state.step, state.bot || null);
         applyUIStepState(state.step);
+
+        if (state.step === 'cancelled' || state.step === 'error' || state.step === 'complete') {
+            // Finalize the tracked live card if there is one…
+            if (liveAgentMessageElement) {
+                finalizeThinkingPanel(liveAgentMessageElement);
+                delete liveAgentMessageElement.dataset.streaming;
+                liveAgentMessageElement = null;
+            }
+            // …AND sweep the whole container for ANY orphan loading state. On the
+            // research-mode path the bouncing ■■■ (.agent-typing-indicator) and the
+            // streaming flag can live on a card that isn't the tracked element (or
+            // the tracked element was already null), so a guard on liveAgentMessageElement
+            // alone leaves the bubble "bubbling" forever. This makes a stuck loader impossible.
+            if (state.step !== 'complete') {  // 'complete' is finalized by the answer path
+                clearOrphanLoaders();
+            }
+        }
+
         if (Object.values(currentStepsData).some(data => data.status === 'active')) startStepTimer();
         else stopStepTimer();
     }
@@ -1753,7 +2050,6 @@
         lastStateStep = step;
         const isRunning = step === 'starting' || step === 'running';
         if (elements.chatInput) elements.chatInput.disabled = isRunning;
-        if (elements.researchToggle) elements.researchToggle.disabled = isRunning;
         if (elements.attachBtn) elements.attachBtn.disabled = isRunning;
         if (elements.sendBtn) {
             if (isRunning) {
@@ -1777,7 +2073,8 @@
     }
 
     function initEvents() {
-        initSettingsTabs();
+        initHermesModelControls();
+        initHermesOverlayControls();
         initBreadcrumbsPasteNav();
         function resetInputAfterSend() {
             elements.chatInput.value = '';
@@ -1827,7 +2124,7 @@
                     resetInputAfterSend();
                     return;
                 }
-                const researchMode = elements.researchToggle ? elements.researchToggle.checked : true;
+                const researchMode = false;
                 const channel = elements.chatChannelSelect ? elements.chatChannelSelect.value : 'common';
                 const fullHistory = conversations[activeConversationId]?.messages ?? [];
                 const history = fullHistory.slice(-20).map(msg => ({ sender: msg.sender, text: (msg.text || '').length > 2000 ? msg.text.slice(0, 2000) + '\n... [truncated]' : (msg.text || '') }));
@@ -1841,7 +2138,10 @@
                 } else sendQuery();
             });
         }
-        if (elements.newChatBtn) elements.newChatBtn.addEventListener('click', () => { selectConversation(null); if (window.innerWidth < 1024) setMobileView('workspace'); });
+
+        // Always-visible navbar "+" new-session button (sidebar one is hidden on mobile).
+        const newChatNavBtn = document.getElementById('new-chat-nav-btn');
+        if (newChatNavBtn) newChatNavBtn.addEventListener('click', () => { selectConversation(null); if (window.innerWidth < 1024) setMobileView('workspace'); });
         if (elements.chatChannelSelect) {
             elements.chatChannelSelect.addEventListener('change', () => {
                 if (activeConversationId && conversations[activeConversationId]) {
@@ -1888,70 +2188,46 @@
         }
         if (elements.filesToggleBtn) {
             elements.filesToggleBtn.addEventListener('click', () => {
-                const container = document.querySelector('.app-container');
-                if (container) container.classList.toggle('ops-collapsed');
-            });
-        }
-        if (elements.closeOpsBtn) {
-            elements.closeOpsBtn.addEventListener('click', () => {
-                if (window.innerWidth < 1024) {
-                    setMobileView('workspace');
+                const drawer = document.getElementById('file-drawer');
+                if (!drawer) return;
+                const isOpen = drawer.classList.contains('file-drawer-open');
+                if (isOpen) {
+                    drawer.classList.remove('file-drawer-open');
                 } else {
-                    const container = document.querySelector('.app-container');
-                    if (container) container.classList.add('ops-collapsed');
+                    drawer.classList.add('file-drawer-open');
+                    loadDirectory(currentPath || ''); // refresh on open
                 }
             });
         }
-        function closeSettings(triggeredByPopstate = false) {
-            if (elements.settingsOverlay && !elements.settingsOverlay.classList.contains('hidden')) {
-                elements.settingsOverlay.classList.add('hidden');
-                if (botNetworkInterval) { clearInterval(botNetworkInterval); botNetworkInterval = null; }
-                if (!triggeredByPopstate && history.state && history.state.settingsOpen) {
-                    history.back();
-                }
+        // Close drawer when clicking outside it
+        document.addEventListener('click', (e) => {
+            const drawer = document.getElementById('file-drawer');
+            if (!drawer || !drawer.classList.contains('file-drawer-open')) return;
+            if (!drawer.contains(e.target) && e.target.id !== 'files-toggle-btn' && !e.target.closest('#files-toggle-btn')) {
+                drawer.classList.remove('file-drawer-open');
             }
-        }
-
-        window.addEventListener('popstate', (e) => {
-            const settingsOpen = elements.settingsOverlay && !elements.settingsOverlay.classList.contains('hidden');
-            if (settingsOpen) {
-                // Landing on a settings-home state (or any non-general sub-tab
-                // history entry) returns to General instead of closing outright.
-                if (e.state && e.state.settingsOpen) {
-                    activateSettingsTab(e.state.settingsTab && e.state.settingsTab !== 'general' ? e.state.settingsTab : 'general');
-                    return;
-                }
-                if (currentSettingsTab() !== 'general') {
-                    activateSettingsTab('general');
-                    return;
-                }
-            }
-            closeSettings(true);
         });
-
-        if (elements.settingsBtn && elements.settingsOverlay) {
-            elements.settingsBtn.addEventListener('click', () => {
-                const tabList = document.querySelector('.settings-tabs');
-                if (tabList) { tabList.querySelectorAll('.settings-tab').forEach(btn => btn.classList.remove('active')); tabList.querySelector('[data-tab="general"]')?.classList.add('active'); }
-                const settingsOverlay = elements.settingsOverlay;
-                if (settingsOverlay) { settingsOverlay.querySelectorAll('.settings-tab-pane').forEach(pane => pane.classList.remove('active')); settingsOverlay.querySelector('#tab-general')?.classList.add('active'); }
-                const currentIsDark = settings.theme === 'dark' || (!settings.theme && settings.lightTheme === false);
-                if (elements.settingTheme) elements.settingTheme.checked = !currentIsDark;
-                if (elements.settingResearchDefault) elements.settingResearchDefault.checked = !!settings.researchModeDefault;
-                if (elements.settingInjectContext) elements.settingInjectContext.checked = settings.injectContext !== false;
-                if (elements.settingProviderPriority) elements.settingProviderPriority.value = settings.providerPriority || '';
-                if (elements.settingAppName) elements.settingAppName.value = settings.appDisplayName || 'RESEARCH_ASSISTANT';
-                if (botNetworkInterval) { clearInterval(botNetworkInterval); botNetworkInterval = null; }
-                history.pushState({ settingsOpen: true }, '');
-                elements.settingsOverlay.classList.remove('hidden');
+        // Drawer close button
+        const fileDrawerClose = document.getElementById('file-drawer-close');
+        if (fileDrawerClose) {
+            fileDrawerClose.addEventListener('click', () => {
+                const drawer = document.getElementById('file-drawer');
+                if (drawer) drawer.classList.remove('file-drawer-open');
             });
         }
-        if (elements.closeSettingsBtn && elements.settingsOverlay) elements.closeSettingsBtn.addEventListener('click', () => closeSettings(false));
-        if (elements.settingsOverlay) elements.settingsOverlay.addEventListener('click', (e) => { if (e.target === elements.settingsOverlay) closeSettings(false); });
+        // Backdrop click closes drawer
+        const fileDrawerBackdrop = document.getElementById('file-drawer-backdrop');
+        if (fileDrawerBackdrop) {
+            fileDrawerBackdrop.addEventListener('click', () => {
+                const drawer = document.getElementById('file-drawer');
+                if (drawer) drawer.classList.remove('file-drawer-open');
+            });
+        }
+
+
         if (elements.settingTheme) elements.settingTheme.addEventListener('change', () => { settings.lightTheme = elements.settingTheme.checked; settings.theme = settings.lightTheme ? 'light' : 'dark'; saveSettings(); applyTheme(); });
-        if (elements.settingResearchDefault) elements.settingResearchDefault.addEventListener('change', () => { settings.researchModeDefault = elements.settingResearchDefault.checked; saveSettings(); if (elements.researchToggle && !elements.researchToggle.disabled) elements.researchToggle.checked = settings.researchModeDefault; });
+
         if (elements.settingInjectContext) elements.settingInjectContext.addEventListener('change', () => { settings.injectContext = elements.settingInjectContext.checked; saveSettings(); });
-        if (elements.settingProviderPriority) elements.settingProviderPriority.addEventListener('change', () => { settings.providerPriority = elements.settingProviderPriority.value.trim(); saveSettings(); });
         if (elements.settingAppName) elements.settingAppName.addEventListener('change', () => { settings.appDisplayName = elements.settingAppName.value.trim() || 'RESEARCH_ASSISTANT'; saveSettings(); applyAppName(); });
         if (elements.skillsSearch) elements.skillsSearch.addEventListener('input', () => renderSkillsCatalog());
         const themeToggle = document.getElementById('theme-toggle');
@@ -1963,62 +2239,78 @@
             applyTheme();
         });
         document.querySelectorAll('.mobile-tab').forEach(tab => tab.addEventListener('click', () => setMobileView(tab.getAttribute('data-view'))));
+
+        
+        // Collapsible sections click delegation
+        document.addEventListener('click', (e) => {
+            const header = e.target.closest('.ops-collapsible-header');
+            if (header) {
+                const section = header.closest('.ops-collapsible-section');
+                if (section) {
+                    toggleCollapsibleSection(section);
+                }
+            }
+        });
+
         initClock();
         if (elements.messagesContainer) {
             elements.messagesContainer.addEventListener('click', (e) => {
-                // Clicks inside an opened analysis panel must not reopen the menu.
-                if (e.target.closest('.thinking-container-wrapper')) {
-                    return;
-                }
-
-                const agentBubble = e.target.closest('.message-bubble-agent');
-                if (agentBubble && !e.target.closest('.copy-code-btn') && !e.target.closest('.message-collapse-toggle')) {
+                const copyBtn = e.target.closest('.message-copy-btn');
+                if (copyBtn) {
                     e.stopPropagation();
-                    showBubbleOptions(agentBubble, e, false);
-                    return;
-                }
-
-                const userBubble = e.target.closest('.message-bubble-user');
-                if (userBubble && !e.target.closest('.message-collapse-toggle')) {
-                    e.stopPropagation();
-                    showBubbleOptions(userBubble, e, true);
+                    const bubble = copyBtn.closest('.message-content');
+                    if (bubble) {
+                        const textToCopy = bubble.dataset.rawText || bubble.textContent.trim();
+                        copyToClipboard(textToCopy).then(() => {
+                            showNotification('Copied to clipboard');
+                        }).catch(err => {
+                            console.error('Failed to copy text: ', err);
+                        });
+                    }
                     return;
                 }
             });
         }
     }
 
-    // Switch the visible settings pane. Lazily loads each tab's data.
-    function activateSettingsTab(targetTab) {
-        document.querySelectorAll('.settings-tab').forEach(b => b.classList.toggle('active', b.getAttribute('data-tab') === targetTab));
-        document.querySelectorAll('.settings-tab-pane').forEach(pane => pane.classList.remove('active'));
-        document.getElementById(`tab-${targetTab}`)?.classList.add('active');
-        if (botNetworkInterval) { clearInterval(botNetworkInterval); botNetworkInterval = null; }
-        if (targetTab === 'user') loadMemories('USER');
-        else if (targetTab === 'memory') loadMemories('MEMORY');
-        else if (targetTab === 'skills') loadSkills();
-        else if (targetTab === 'bots') { loadBusLog(); }
+    function toggleCollapsibleSection(section, forceState) {
+        if (!section) return;
+        const isOpen = forceState !== undefined ? forceState : section.classList.contains('collapsed');
+        const header = section.querySelector('.ops-collapsible-header');
+        
+        if (isOpen) {
+            section.classList.remove('collapsed');
+            section.classList.add('open');
+            if (header) header.setAttribute('aria-expanded', 'true');
+            
+            // Trigger lazy loading
+            const id = section.id;
+            if (id === 'section-bot-customization') {
+                loadBotConfig();
+            } else if (id === 'section-hermes-model') {
+                loadHermesModel();
+            } else if (id === 'section-general') {
+                syncGeneralSettingsFields();
+            } else if (id === 'section-user-profile') {
+                loadMemories('USER');
+            } else if (id === 'section-system-learnings') {
+                loadMemories('MEMORY');
+            } else if (id === 'section-skills') {
+                loadSkills();
+            }
+        } else {
+            section.classList.remove('open');
+            section.classList.add('collapsed');
+            if (header) header.setAttribute('aria-expanded', 'false');
+        }
     }
 
-    function currentSettingsTab() {
-        const active = document.querySelector('.settings-tab.active');
-        return active ? active.getAttribute('data-tab') : 'general';
-    }
+    function syncGeneralSettingsFields() {
+        const currentIsDark = settings.theme === 'dark' || (!settings.theme && settings.lightTheme === false);
+        if (elements.settingTheme) elements.settingTheme.checked = !currentIsDark;
 
-    function initSettingsTabs() {
-        document.querySelectorAll('.settings-tab').forEach(btn => {
-            btn.addEventListener('click', () => {
-                const targetTab = btn.getAttribute('data-tab');
-                if (targetTab === currentSettingsTab()) return;
-                // Push a history entry for non-default tabs so the device Back
-                // button returns to the General tab (settings home) before it
-                // closes the whole modal — no more double-tap to get back.
-                if (targetTab !== 'general') {
-                    history.pushState({ settingsOpen: true, settingsTab: targetTab }, '');
-                }
-                activateSettingsTab(targetTab);
-            });
-        });
+        if (elements.settingInjectContext) elements.settingInjectContext.checked = settings.injectContext !== false;
+        if (elements.settingAppName) elements.settingAppName.value = settings.appDisplayName || 'RESEARCH_ASSISTANT';
     }
 
     function loadMemories(fileKey) {
@@ -2097,6 +2389,222 @@
             .then(res => { if (res.status === 401) { window.location.href = '/login'; throw new Error('Not authenticated'); } return res.json(); })
             .then(data => { skillsCatalogData = data.skills || []; renderSkillsCatalog(); })
             .catch(err => console.error(err));
+    }
+
+    // ---- Hermes rosy overlay: opacity slider + image upload -----------------
+    function applyHermesOverlayOpacity(pct) {
+        const v = Math.max(0, Math.min(100, parseInt(pct, 10) || 0));
+        document.documentElement.style.setProperty('--hermes-overlay-opacity', (v / 100).toFixed(2));
+        const label = document.getElementById('hermes-overlay-opacity-val');
+        if (label) label.textContent = v + '%';
+    }
+
+    function initHermesOverlayControls() {
+        // Restore saved opacity.
+        let saved = 40;
+        try { const s = JSON.parse(localStorage.getItem('webui_settings') || '{}'); if (typeof s.hermesOverlayOpacity === 'number') saved = s.hermesOverlayOpacity; } catch (e) {}
+        const slider = document.getElementById('setting-hermes-overlay');
+        if (slider) {
+            slider.value = saved;
+            applyHermesOverlayOpacity(saved);
+            slider.addEventListener('input', () => {
+                applyHermesOverlayOpacity(slider.value);
+                try { const s = JSON.parse(localStorage.getItem('webui_settings') || '{}'); s.hermesOverlayOpacity = parseInt(slider.value, 10); localStorage.setItem('webui_settings', JSON.stringify(s)); } catch (e) {}
+            });
+        } else {
+            applyHermesOverlayOpacity(saved);
+        }
+        // Cache-bust the overlay image so a freshly-uploaded one shows immediately.
+        try { const s = JSON.parse(localStorage.getItem('webui_settings') || '{}'); if (s.hermesOverlayVersion) document.documentElement.style.setProperty('--hermes-overlay-img', `url('assets/rosy-overlay.png?v=${s.hermesOverlayVersion}')`); } catch (e) {}
+
+        const upBtn = document.getElementById('hermes-overlay-upload-btn');
+        const fileInput = document.getElementById('hermes-overlay-file');
+        const status = document.getElementById('hermes-overlay-upload-status');
+        if (upBtn && fileInput) {
+            upBtn.addEventListener('click', () => fileInput.click());
+            fileInput.addEventListener('change', () => {
+                const file = fileInput.files && fileInput.files[0];
+                if (!file) return;
+                if (status) status.textContent = 'uploading…';
+                const fd = new FormData();
+                fd.append('image', file, file.name);
+                fetch('/api/hermes/overlay', { method: 'POST', body: fd })
+                    .then(res => { if (res.status === 401) { window.location.href = '/login'; throw new Error('auth'); } return res.json(); })
+                    .then(d => {
+                        if (d.ok) {
+                            const ver = Date.now();
+                            document.documentElement.style.setProperty('--hermes-overlay-img', `url('assets/rosy-overlay.png?v=${ver}')`);
+                            try { const s = JSON.parse(localStorage.getItem('webui_settings') || '{}'); s.hermesOverlayVersion = ver; localStorage.setItem('webui_settings', JSON.stringify(s)); } catch (e) {}
+                            if (status) status.textContent = '✓ updated';
+                        } else if (status) status.textContent = '✗ ' + (d.error || 'failed');
+                    })
+                    .catch(err => { if (status) status.textContent = '✗ ' + err; })
+                    .finally(() => { fileInput.value = ''; });
+            });
+        }
+    }
+
+    // ---- Hermes model picker (provider-agnostic, credential-aware) ----------
+    let hermesSelectedProvider = null;
+
+    function loadHermesModel() {
+        // Show the currently active model.
+        fetch('/api/hermes/active')
+            .then(r => r.json())
+            .then(d => {
+                const el = document.getElementById('hermes-active-model');
+                if (el) el.textContent = d && d.provider
+                    ? `${d.provider} · ${d.model}` : (d.error ? `error: ${d.error}` : '(unset)');
+            }).catch(() => {});
+        // List providers (with key status), then live-validate each present one.
+        const list = document.getElementById('hermes-provider-list');
+        if (list) list.innerHTML = '<span style="opacity:0.6; font-size:12px;">loading…</span>';
+        fetch('/api/hermes/providers')
+            .then(r => r.json())
+            .then(rows => renderHermesProviders(Array.isArray(rows) ? rows : []))
+            .catch(err => { if (list) list.textContent = 'failed to load providers'; console.error(err); });
+    }
+
+    function renderHermesProviders(rows) {
+        const list = document.getElementById('hermes-provider-list');
+        if (!list) return;
+        list.innerHTML = '';
+
+        // Map all status values (including the new precise ones) to dot + label.
+        function statusDisplay(status, detail) {
+            const detailStr = detail ? ` — ${detail}` : '';
+            switch (status) {
+                case 'green':         return { dot: '\uD83D\uDFE2', label: `verified${detailStr}` };
+                case 'red':           return { dot: '\uD83D\uDD34', label: detail || 'key rejected' };
+                case 'grey':          return { dot: '\u26AA', label: detail || 'no key — add one' };
+                case 'timeout':       return { dot: '\uD83D\DFE1', label: detail || 'unreachable / timed out' };
+                case 'incompatible':  return { dot: '\uD83D\uDD34', label: detail || 'not OpenAI-compatible' };
+                case 'unknown':       return { dot: '\u26AB', label: detail || 'unknown' };
+                default:              return { dot: '\u26AB', label: detail || status };
+            }
+        }
+
+        // Only providers that have a key present are pickable; show others greyed
+        // so the owner knows what to add a key for.
+        const withKey = rows.filter(r => r.has_key);
+        const without = rows.filter(r => !r.has_key && (r.env_vars || []).length);
+        const mk = (r, pickable) => {
+            const row = document.createElement('button');
+            row.type = 'button';
+            row.className = 'settings-input';
+            row.style.cssText = 'display:flex; align-items:center; justify-content:space-between; gap:8px; cursor:' + (pickable ? 'pointer' : 'default') + '; width:100%; text-align:left; opacity:' + (pickable ? '1' : '0.55') + ';';
+            // Start with a pending dot; live-validate will replace it.
+            const pendingDot = r.has_key ? '\u23F3' : '\u26AA';
+            const pendingDetail = r.has_key ? 'validating…' : 'no key — add one';
+            const detailSpan = `<span data-detail style="font-family:var(--font-mono);font-size:10px;opacity:0.75;">${pendingDot} ${pendingDetail}</span>`;
+            row.innerHTML = `<span>${r.label}</span>${detailSpan}`;
+            if (pickable) {
+                row.addEventListener('click', () => selectHermesProvider(r.id, row));
+                if (r.has_key) {
+                    // Live-validate and update the detail span in-place.
+                    fetch('/api/hermes/validate?provider=' + encodeURIComponent(r.id))
+                        .then(x => x.json())
+                        .then(v => {
+                            const d = row.querySelector('[data-detail]');
+                            if (!d) return;
+                            const { dot, label } = statusDisplay(v.status, v.detail);
+                            d.textContent = `${dot} ${label}`;
+                        }).catch(() => {
+                            const d = row.querySelector('[data-detail]');
+                            if (d) d.textContent = '\u26AB unreachable';
+                        });
+                }
+            }
+            list.appendChild(row);
+        };
+        withKey.forEach(r => mk(r, true));
+        if (without.length) {
+            const hdr = document.createElement('p');
+            hdr.style.cssText = 'font-size:11px; opacity:0.55; margin:8px 0 2px;';
+            hdr.textContent = 'no key set (pick to add one):';
+            list.appendChild(hdr);
+            without.forEach(r => mk(r, true)); // pickable so you can add a key
+        }
+        if (!rows.length) list.innerHTML = '<span style="opacity:0.6; font-size:12px;">no providers found</span>';
+    }
+
+    function selectHermesProvider(providerId, rowEl) {
+        hermesSelectedProvider = providerId;
+        document.querySelectorAll('#hermes-provider-list button').forEach(b =>
+            b.style.outline = '');
+        if (rowEl) rowEl.style.outline = '2px solid var(--accent, #c97b8a)';
+        const sel = document.getElementById('hermes-model-select');
+        const btn = document.getElementById('hermes-switch-btn');
+        if (sel) { sel.disabled = true; sel.innerHTML = '<option>loading models…</option>'; }
+        if (btn) btn.disabled = true;
+        fetch('/api/hermes/models?provider=' + encodeURIComponent(providerId))
+            .then(r => r.json())
+            .then(d => {
+                const models = (d && d.models) || [];
+                if (!sel) return;
+                if (!models.length) {
+                    sel.innerHTML = `<option value="">${d.error ? 'error: ' + d.error : 'no models (check key)'}</option>`;
+                    sel.disabled = true; return;
+                }
+                sel.innerHTML = models.map(m =>
+                    `<option value="${m.id}">${m.label || m.id}</option>`).join('');
+                sel.disabled = false;
+                if (btn) btn.disabled = false;
+            }).catch(err => { if (sel) sel.innerHTML = '<option>failed to load</option>'; console.error(err); });
+    }
+
+    function initHermesModelControls() {
+        const switchBtn = document.getElementById('hermes-switch-btn');
+        if (switchBtn) switchBtn.addEventListener('click', () => {
+            const sel = document.getElementById('hermes-model-select');
+            const status = document.getElementById('hermes-switch-status');
+            if (!hermesSelectedProvider || !sel || !sel.value) return;
+            const model = sel.value;
+            if (status) { status.style.color = ''; status.textContent = 'switching…'; }
+            fetch('/api/hermes/model', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ provider: hermesSelectedProvider, model }),
+            }).then(r => r.json()).then(d => {
+                if (status) {
+                    if (d.ok) {
+                        status.style.color = '#2faa55';
+                        status.textContent = `✓ Hermes now uses ${d.active.provider} · ${d.active.model}`;
+                        const am = document.getElementById('hermes-active-model');
+                        if (am) am.textContent = `${d.active.provider} · ${d.active.model}`;
+                    } else {
+                        status.style.color = '#d8483f';
+                        status.textContent = '✗ ' + (d.error || 'switch failed');
+                    }
+                }
+            }).catch(err => { if (status) { status.style.color = '#d8483f'; status.textContent = '✗ ' + err; } });
+        });
+
+        const keyBtn = document.getElementById('hermes-key-save-btn');
+        if (keyBtn) keyBtn.addEventListener('click', () => {
+            const input = document.getElementById('hermes-key-input');
+            const status = document.getElementById('hermes-key-status');
+            if (!hermesSelectedProvider) { if (status) { status.style.color = '#d8483f'; status.textContent = 'pick a provider first'; } return; }
+            if (!input || !input.value.trim()) return;
+            if (status) { status.style.color = ''; status.textContent = 'saving key…'; }
+            fetch('/api/hermes/key', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ provider: hermesSelectedProvider, key: input.value.trim() }),
+            }).then(r => r.json()).then(d => {
+                input.value = '';  // never keep the key in the field
+                if (status) {
+                    if (d.ok) {
+                        status.style.color = d.status === 'green' ? '#2faa55' : '#c79a3a';
+                        status.textContent = d.status === 'green'
+                            ? `✓ key saved & verified (${d.stored_as})`
+                            : `key saved (${d.stored_as}) — validation: ${d.status} (${d.detail || ''})`;
+                        loadHermesModel();  // refresh provider statuses
+                    } else {
+                        status.style.color = '#d8483f';
+                        status.textContent = '✗ ' + (d.error || 'save failed');
+                    }
+                }
+            }).catch(err => { if (status) { status.style.color = '#d8483f'; status.textContent = '✗ ' + err; } });
+        });
     }
 
     function renderSkillsCatalog() {
@@ -2283,6 +2791,15 @@
 
             const card = document.createElement('div');
             card.className = 'bot-config-card';
+            // Hermes (gateway) cust card gets the rosy overlay in its BODY
+            // background (header stays clean) — opposite of the reply name-card.
+            if (botKey === 'gateway') {
+                card.classList.add('hermes-custcard');
+                const bodyOverlay = document.createElement('div');
+                bodyOverlay.className = 'hermes-custcard-overlay';
+                bodyOverlay.setAttribute('aria-hidden', 'true');
+                card.appendChild(bodyOverlay);
+            }
 
             const head = document.createElement('div');
             head.className = 'bot-config-head';
@@ -2346,7 +2863,39 @@
             modelInput.style.display = 'none';
 
             modelRow.appendChild(modelLabel);
-            modelRow.appendChild(modelSelect);
+            if (botKey === 'gateway') {
+                // Hermes (gateway) model is managed by the dedicated, live-
+                // validated "Hermes Model" picker — not this legacy dropdown.
+                // Point there instead of showing a non-functional "— DEFAULT —".
+                const note = document.createElement('div');
+                note.style.cssText = 'font-family:var(--font-mono); font-size:11px; opacity:0.8;';
+                note.innerHTML = 'Hermes’s model is switched in the <strong>Hermes Model</strong> settings tab (live provider/key validation, full model lists).';
+                const goBtn = document.createElement('button');
+                goBtn.type = 'button';
+                goBtn.className = 'settings-input';
+                goBtn.style.cssText = 'cursor:pointer; margin-top:6px; width:fit-content;';
+                goBtn.textContent = 'Open Hermes Model picker →';
+                goBtn.addEventListener('click', () => {
+                    if (window.innerWidth < 1024) {
+                        setMobileView('diag');
+                    } else {
+                        const container = document.querySelector('.app-container');
+                        if (container) container.classList.remove('ops-collapsed');
+                        if (elements.opsPanel) elements.opsPanel.classList.remove('collapsed');
+                    }
+                    const sec = document.getElementById('section-hermes-model');
+                    if (sec) {
+                        toggleCollapsibleSection(sec, true);
+                        setTimeout(() => {
+                            sec.scrollIntoView({ behavior: 'smooth' });
+                        }, 100);
+                    }
+                });
+                modelRow.appendChild(note);
+                modelRow.appendChild(goBtn);
+            } else {
+                modelRow.appendChild(modelSelect);
+            }
             if (botKey === 'openclaw') {
                 modelRow.appendChild(modelInput);
             }
@@ -2539,64 +3088,17 @@
         });
     }
 
-    function loadBotStatus() {
-        fetch('/api/bots')
-            .then(res => {
-                if (res.status === 401) { window.location.href = '/login'; throw new Error('Not authenticated'); }
-                return res.json();
-            })
-            .then(data => { renderBotStatus(data); loadBusLog(); })
-            .catch(err => console.error(err));
-    }
 
-    // ── Live capability registry (Task 7) ───────────────────────────────────
-    // Poll /api/services/status and paint the sidebar [SERVICES_STATUS] panel:
-    // olive-green dot = online, dusty-rose = offline; latency for OpenCode; a
-    // ◆/◇ accent marks providers whose browser session is authed/expired.
+
+    // fetchServicesStatus / renderServicesStatus removed in v1.7.0.
+    // The [SERVICES_STATUS] sidebar panel is gone; backend endpoint kept intact.
     let servicesPollInterval = null;
 
-    function fetchServicesStatus() {
-        fetch('/api/services/status')
-            .then(res => {
-                if (res.status === 401) { window.location.href = '/login'; throw new Error('Not authenticated'); }
-                return res.json();
-            })
-            .then(renderServicesStatus)
-            .catch(err => console.debug('services status fetch failed:', err));
-    }
-
-    function renderServicesStatus(data) {
-        if (!data) return;
-        document.querySelectorAll('#services-status-list .service-row').forEach(row => {
-            const key = row.dataset.service;
-            const svc = data[key];
-            const dot = row.querySelector('.service-dot');
-            const meta = row.querySelector('.service-meta');
-            const online = !!(svc && svc.online);
-            if (dot) {
-                dot.classList.toggle('online', online);
-                // Keep the live "breathing" blink only on online services.
-                dot.classList.toggle('blinking', online);
-            }
-            // Auth accent (providers only; null = unknown/never-checked).
-            const authed = svc ? svc.authenticated : undefined;
-            row.classList.toggle('authed', authed === true);
-            row.classList.toggle('auth-expired', authed === false);
-            if (meta) {
-                if (!svc) { meta.textContent = ''; }
-                else if (typeof svc.latency_ms === 'number') { meta.textContent = svc.latency_ms < 1 ? '<1ms' : `${Math.round(svc.latency_ms)}ms`; }
-                else if (authed === true) { meta.textContent = 'AUTH'; }
-                else if (authed === false) { meta.textContent = 'EXPIRED'; }
-                else { meta.textContent = online ? 'UP' : 'DOWN'; }
-            }
-        });
-    }
-
     function startServicesPolling() {
-        fetchServicesStatus();
+        // Only pending-skills poll remains; services status panel removed.
         fetchPendingSkills();
         if (servicesPollInterval) clearInterval(servicesPollInterval);
-        servicesPollInterval = setInterval(() => { fetchServicesStatus(); fetchPendingSkills(); }, 10000);
+        servicesPollInterval = setInterval(() => { fetchPendingSkills(); }, 10000);
     }
 
     // ── Owner consent gate: skills the agent learned, awaiting one-tap approval ──
@@ -2646,179 +3148,28 @@
         }).catch(() => showExplorerToast('⚠ FAILED', 'Could not reach server', true));
     }
 
-    function loadBusLog() {
-        fetch('/api/bus')
-            .then(res => {
-                if (res.status === 401) { window.location.href = '/login'; throw new Error('Not authenticated'); }
-                return res.json();
-            })
-            .then(data => renderBusLog(data))
-            .catch(err => console.error(err));
-    }
+    // Bus log features discarded.
 
-    function renderBusLog(data) {
-        const containers = [
-            document.getElementById('bus-log'),
-            document.getElementById('diag-bus-log')
-        ];
-        const messages = [...(data.active || []), ...(data.archived || [])].slice(0, 30);
-        containers.forEach(container => {
-            if (!container) return;
-            container.innerHTML = '';
-            if (messages.length === 0) {
-                container.innerHTML = '<div class="bus-log-entry" style="opacity:0.6;">BUS IDLE — NO TRANSACTIONS</div>';
-                return;
-            }
-            messages.forEach(msg => {
-                const entry = document.createElement('div');
-                entry.className = 'bus-log-entry';
-                const status = (msg.status || 'idle').toLowerCase();
-                const when = msg.ts ? new Date(msg.ts * 1000).toLocaleTimeString() : '';
-                entry.innerHTML = `
-                    <span class="bus-route">${escapeHtml(msg.sender || '?')} → ${escapeHtml(msg.recipient || '?')}</span>
-                    <span class="bus-status-${escapeHtml(status)}" style="margin-left:8px;">[${escapeHtml(status.toUpperCase())}]</span>
-                    <span style="margin-left:8px; opacity:0.7;">${escapeHtml(when)}</span>
-                    <div style="margin-top:2px; opacity:0.85;">${escapeHtml((msg.task || '').slice(0, 120))}</div>
-                `;
-                container.appendChild(entry);
-            });
-        });
-    }
 
-    function restartBot(botKey, btnElement) {
-        if (btnElement) {
-            btnElement.disabled = true;
-            btnElement.textContent = 'RESTARTING...';
-        }
-        fetch('/api/bots/restart', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ bot: botKey })
-        })
-        .then(res => {
-            if (res.status === 401) { window.location.href = '/login'; throw new Error('Not authenticated'); }
-            if (!res.ok) throw new Error('Failed to restart bot');
-            return res.json();
-        })
-        .then(data => {
-            showNotification(`Restart command sent for ${botKey}`);
-            loadBotStatus();
-        })
-        .catch(err => {
-            alert(`Error: ${err.message}`);
-        })
-        .finally(() => {
-            if (btnElement) {
-                btnElement.disabled = false;
-                btnElement.textContent = 'RESTART';
-            }
-        });
-    }
 
-    function renderBotStatus(status) {
-        const containers = [
-            elements.botNetworkStatus,
-            document.getElementById('diag-bot-network-status')
-        ];
-        
-        containers.forEach(container => {
-            if (!container) return;
-            container.innerHTML = '';
-            
-            // Render active turn
-            const turnInfo = document.createElement('div');
-            turnInfo.className = 'bot-status-turn';
-            turnInfo.style.marginBottom = '10px';
-            turnInfo.style.fontFamily = 'var(--font-mono)';
-            turnInfo.style.fontSize = '11px';
-            const active = status.turn?.active_turn || 'Idle';
-            const hops = status.turn?.hop_count || 0;
-            turnInfo.innerHTML = `<strong>ACTIVE TURN:</strong> <span class="cell-value highlight-yellow">${escapeHtml(active.toUpperCase())}</span> (HOPS: ${escapeHtml(String(hops))})`;
-            container.appendChild(turnInfo);
-            
-            // Render bots
-            const grid = document.createElement('div');
-            grid.style.display = 'flex';
-            grid.style.flexDirection = 'column';
-            grid.style.gap = '6px';
-            
-            const renderCard = (botKey, name, info, extra = '') => {
-                const card = document.createElement('div');
-                card.className = 'meta-bento-cell';
-                card.style.display = 'flex';
-                card.style.justifyContent = 'space-between';
-                card.style.alignItems = 'center';
-                card.style.padding = '6px 10px';
-                
-                const dotClass = info.online ? 'online' : '';
-                
-                const leftDiv = document.createElement('div');
-                leftDiv.style.display = 'flex';
-                leftDiv.style.alignItems = 'center';
-                leftDiv.style.gap = '8px';
-                leftDiv.innerHTML = `
-                    <span class="neon-dot ${dotClass}" style="width:6px; height:6px; background-color:${info.online ? 'var(--olive-green)' : 'var(--dusty-rose)'};"></span>
-                    <span style="font-family:var(--font-grotesque); font-weight:700; font-size:11px; text-transform:uppercase;">${escapeHtml(name)}</span>
-                `;
-                
-                const rightDiv = document.createElement('div');
-                rightDiv.style.display = 'flex';
-                rightDiv.style.alignItems = 'center';
-                rightDiv.style.gap = '8px';
-                
-                const statusSpan = document.createElement('span');
-                statusSpan.style.fontFamily = 'var(--font-mono)';
-                statusSpan.style.fontSize = '10px';
-                statusSpan.style.opacity = '0.8';
-                statusSpan.textContent = extra;
-                
-                const restartBtn = document.createElement('button');
-                restartBtn.className = 'zine-action-pill';
-                restartBtn.style.padding = '2px 6px';
-                restartBtn.style.fontSize = '9px';
-                restartBtn.textContent = 'RESTART';
-                restartBtn.addEventListener('click', (e) => {
-                    e.stopPropagation();
-                    restartBot(botKey, restartBtn);
-                });
-                
-                rightDiv.appendChild(statusSpan);
-                rightDiv.appendChild(restartBtn);
-                
-                card.appendChild(leftDiv);
-                card.appendChild(rightDiv);
-                grid.appendChild(card);
-            };
-            
-            if (status.bots?.gateway) {
-                renderCard('gateway', 'Gateway', status.bots.gateway, status.bots.gateway.online ? `PID: ${status.bots.gateway.pid}` : 'OFFLINE');
-            }
-            if (status.bots?.bridge) {
-                renderCard('bridge', 'Bridge', status.bots.bridge, status.bots.bridge.online ? `PID: ${status.bots.bridge.pid}` : 'OFFLINE');
-            }
-            if (status.bots?.openclaw) {
-                const age = status.bots.openclaw.log_age_s != null ? `${status.bots.openclaw.log_age_s}s ago` : 'N/A';
-                renderCard('openclaw', 'OpenClaw', status.bots.openclaw, status.bots.openclaw.online ? `ACTIVE (${age})` : 'OFFLINE');
-            }
-            if (status.opencode) {
-                renderCard('ocserver', 'OpenCode Server', status.opencode, status.opencode.online ? 'ONLINE (4099)' : 'OFFLINE');
-            }
-            
-            container.appendChild(grid);
-        });
-    }
-
+    let toastTimeout = null;
     function showNotification(msg) {
         let toast = document.getElementById('retro-neon-toast');
-        if (!toast) { toast = document.createElement('div'); toast.id = 'retro-neon-toast'; document.body.appendChild(toast); }
+        if (!toast) { 
+            toast = document.createElement('div'); 
+            toast.id = 'retro-neon-toast'; 
+            document.body.appendChild(toast); 
+            toast.addEventListener('click', () => toast.classList.add('hidden'));
+        }
         toast.textContent = msg;
         toast.classList.remove('hidden');
-        setTimeout(() => toast.classList.add('hidden'), 4000);
+        if (toastTimeout) clearTimeout(toastTimeout);
+        toastTimeout = setTimeout(() => toast.classList.add('hidden'), 1500);
     }
 
     function updateDiagnosticsPanel() {
         const providerElem = document.getElementById('diag-provider');
-        if (providerElem) providerElem.textContent = settings.providerPriority ? settings.providerPriority.split(',')[0].trim().toUpperCase() : 'AUTO';
+        if (providerElem) providerElem.textContent = 'HERMES';
         const logContainer = document.getElementById('diag-console-logs');
         if (logContainer) {
             const convo = conversations[activeConversationId];
@@ -2827,67 +3178,7 @@
         }
     }
 
-    // ── Bot Network Consolidation (Task 7) ──────────────────────────────────
 
-    // Live bot consoles: ring buffer of recent stdout/stderr lines per bot,
-    // streamed over the WebSocket from the server's log tailer.
-    const botConsoleBuffers = { gateway: [], bridge: [], openclaw: [] };
-    const BOT_CONSOLE_MAX = 200;
-    let activeConsoleBot = 'bridge';
-
-    const BOT_CONSOLE_LABELS = {
-        gateway: 'IM_MINKOOK // GATEWAY',
-        bridge: 'ROKETPUNCHABLUU // BRIDGE',
-        openclaw: 'FASHION // OPENCLAW',
-    };
-
-    function seedBotConsoles(consoles) {
-        if (!consoles) return;
-        Object.keys(consoles).forEach(bot => {
-            const lines = consoles[bot] || [];
-            botConsoleBuffers[bot] = lines.slice(-BOT_CONSOLE_MAX);
-        });
-        renderBotConsole();
-    }
-
-    function appendBotConsoleLines(bot, lines) {
-        if (!bot || !lines || !lines.length) return;
-        if (!botConsoleBuffers[bot]) botConsoleBuffers[bot] = [];
-        botConsoleBuffers[bot].push(...lines);
-        if (botConsoleBuffers[bot].length > BOT_CONSOLE_MAX) {
-            botConsoleBuffers[bot] = botConsoleBuffers[bot].slice(-BOT_CONSOLE_MAX);
-        }
-        // Reflect a fresh-activity badge on the tab even when not selected.
-        const tab = document.querySelector(`.bot-console-tab[data-bot="${bot}"]`);
-        if (tab && bot !== activeConsoleBot) tab.classList.add('has-activity');
-        if (bot === activeConsoleBot) renderBotConsole();
-    }
-
-    function renderBotConsole() {
-        const out = document.getElementById('bot-live-console');
-        if (!out) return;
-        const lines = botConsoleBuffers[activeConsoleBot] || [];
-        if (!lines.length) {
-            out.innerHTML = `<div class="console-entry console-empty">No console output yet for ${escapeHtml(BOT_CONSOLE_LABELS[activeConsoleBot] || activeConsoleBot)}.</div>`;
-        } else {
-            out.innerHTML = lines.map(l => {
-                const cls = /error|trace|exception|fail|critical/i.test(l) ? 'console-entry console-err'
-                          : /warn/i.test(l) ? 'console-entry console-warn' : 'console-entry';
-                return `<div class="${cls}">${escapeHtml(l)}</div>`;
-            }).join('');
-        }
-        out.scrollTop = out.scrollHeight;
-    }
-
-    function selectConsoleBot(bot) {
-        activeConsoleBot = bot;
-        document.querySelectorAll('.bot-console-tab').forEach(tab => {
-            const isActive = tab.dataset.bot === bot;
-            tab.classList.toggle('active', isActive);
-            if (isActive) tab.classList.remove('has-activity');
-        });
-        renderBotConsole();
-    }
 
     // Automation viewer: shows the latest captured browser frame.
     function renderBrowserFrame(data) {
@@ -3090,9 +3381,6 @@
     }
 
     function initBotNetworkControls() {
-        document.querySelectorAll('.bot-console-tab').forEach(tab => {
-            tab.addEventListener('click', () => selectConsoleBot(tab.dataset.bot));
-        });
         const capBtn = document.getElementById('automation-capture-btn');
         if (capBtn) capBtn.addEventListener('click', requestBrowserCapture);
         const streamBtn = document.getElementById('screencast-toggle-btn');
@@ -3101,51 +3389,49 @@
         // into the mirrored Playwright page.
         const viewerImg = document.getElementById('automation-viewer-img');
         if (viewerImg) viewerImg.addEventListener('click', handleViewerClick);
-        document.querySelectorAll('.action-trigger-btn[data-restart]').forEach(btn => {
-            btn.addEventListener('click', () => triggerBotRestart(btn.dataset.restart));
-        });
-        selectConsoleBot(activeConsoleBot);
     }
 
-    // Interactive generative art: each tap regrows the botanical specimen with
-    // new leaf curves and blooms. Pure SVG, on-theme palette.
-    function initArtCanvas() {
-        const wrapper = document.getElementById('art-canvas-wrapper');
-        const svg = document.getElementById('art-plant-svg');
-        const coordTag = document.getElementById('art-coord-tag');
-        if (!wrapper || !svg) return;
+    // Fullscreen toggle: adds body.fullscreen-layout to hide the navbar banner
+    // and mobile tab bar, giving the chat 100% viewport. A floating restore
+    // button appears in the top-right corner to exit fullscreen mode.
+    // Preference is persisted in localStorage so it survives hard-refresh.
+    function initFullscreen() {
+        const FS_KEY = 'webui_fullscreen';
 
-        const BLOOM_COLORS = ['var(--dusty-rose)', 'var(--turmeric-saffron)', 'var(--olive-green)', 'var(--slate-periwinkle)'];
-        const rnd = (min, max) => min + Math.random() * (max - min);
+        // Inject the floating restore button once into <body>
+        const restoreBtn = document.createElement('button');
+        restoreBtn.className = 'fullscreen-restore-btn';
+        restoreBtn.id = 'fullscreen-restore-btn';
+        restoreBtn.textContent = '× EXIT FULLSCREEN';
+        restoreBtn.setAttribute('aria-label', 'Exit fullscreen');
+        document.body.appendChild(restoreBtn);
 
-        function grow() {
-            const stemTop = rnd(18, 30);
-            let paths = `<path d="M50 95 V${stemTop.toFixed(0)}" stroke-dasharray="2 2" />`;
-            const leafCount = Math.round(rnd(2, 5));
-            for (let i = 0; i < leafCount; i++) {
-                const y = rnd(stemTop + 6, 78);
-                const dir = i % 2 === 0 ? -1 : 1;
-                const spread = rnd(18, 32) * dir;
-                const cx = 50 + spread;
-                const cy = y - rnd(6, 16);
-                paths += `<path d="M50 ${y.toFixed(0)} Q${cx.toFixed(0)} ${cy.toFixed(0)} ${(50 + spread * 0.4).toFixed(0)} ${(y - rnd(2, 8)).toFixed(0)}" fill="none" />`;
-            }
-            // Blooms
-            const blooms = Math.round(rnd(1, 3));
-            for (let i = 0; i < blooms; i++) {
-                const bx = rnd(20, 80), by = rnd(stemTop - 4, stemTop + 14), r = rnd(2, 4.5);
-                const color = BLOOM_COLORS[Math.floor(Math.random() * BLOOM_COLORS.length)];
-                paths += `<circle cx="${bx.toFixed(0)}" cy="${by.toFixed(0)}" r="${r.toFixed(1)}" fill="${color}" />`;
-            }
-            svg.innerHTML = paths;
-            if (coordTag) coordTag.textContent = `COORD: ${rnd(10, 90).toFixed(1)}/${rnd(10, 90).toFixed(1)}`;
-            wrapper.classList.remove('art-pulse');
-            // Force reflow to restart the animation
-            void wrapper.offsetWidth;
-            wrapper.classList.add('art-pulse');
+        function enterFullscreen() {
+            document.body.classList.add('fullscreen-layout');
+            localStorage.setItem(FS_KEY, '1');
+        }
+        function exitFullscreen() {
+            document.body.classList.remove('fullscreen-layout');
+            localStorage.removeItem(FS_KEY);
         }
 
-        wrapper.addEventListener('click', grow);
+        // Restore persisted preference on load
+        if (localStorage.getItem(FS_KEY) === '1') enterFullscreen();
+
+        // Navbar fullscreen button (the ⛶ icon added in index.html)
+        const fsBtn = document.getElementById('fullscreen-btn');
+        if (fsBtn) {
+            fsBtn.addEventListener('click', () => {
+                if (document.body.classList.contains('fullscreen-layout')) {
+                    exitFullscreen();
+                } else {
+                    enterFullscreen();
+                }
+            });
+        }
+
+        // Floating restore button exits fullscreen
+        restoreBtn.addEventListener('click', exitFullscreen);
     }
 
     function setMobileView(view) {
@@ -3154,7 +3440,341 @@
         document.querySelectorAll('.mobile-tab').forEach(tab => {
             tab.classList.toggle('active', tab.getAttribute('data-view') === view);
         });
-        if (view === 'diag') { loadBotStatus(); loadBotConfig(); }
+        if (view === 'diag') { loadBotConfig(); }
+
+    }
+
+    // Safely shorten an id for a label, tolerating null/undefined/non-string ids
+    // so a malformed event can never throw and blank the whole watch panel.
+    function _shortId(id, sep) {
+        if (id == null) return '?';
+        const s = String(id);
+        const parts = s.split(sep);
+        return parts[parts.length - 1] || s;
+    }
+
+    function handleAgentEvent(ev) {
+        if (!ev || !ev.kind) return;
+        const sessionId = ev.session_id || 'unknown';
+        
+        if (!observedSessions[sessionId]) {
+            observedSessions[sessionId] = {
+                id: sessionId,
+                kind: 'session',
+                label: `Session ${_shortId(sessionId, '_')}`,
+                startTime: ev.ts * 1000,
+                endTime: null,
+                status: 'running',
+                platform: ev.platform || 'unknown',
+                children: [],
+                childrenMap: {},
+                expanded: true
+            };
+        }
+        
+        const sess = observedSessions[sessionId];
+        
+        if (ev.kind === 'session.start') {
+            sess.startTime = ev.ts * 1000;
+            sess.platform = ev.platform || sess.platform;
+            sess.status = 'running';
+            renderTree();
+        } else if (ev.kind === 'session.end') {
+            sess.endTime = ev.ts * 1000;
+            sess.status = ev.status || 'done';
+            if (sess.timerInterval) {
+                clearInterval(sess.timerInterval);
+                sess.timerInterval = null;
+            }
+            renderTree();
+        } else if (ev.kind === 'turn.start') {
+            const turnId = ev.turn_id || `turn-${Object.keys(sess.childrenMap).length + 1}`;
+            const turnNode = {
+                id: turnId,
+                kind: 'turn',
+                label: `Turn ${_shortId(turnId, ':')}`,
+                startTime: ev.ts * 1000,
+                endTime: null,
+                status: 'running',
+                children: [],
+                childrenMap: {},
+                expanded: true
+            };
+            sess.children.push(turnNode);
+            sess.childrenMap[turnId] = turnNode;
+            renderTree();
+        } else if (ev.kind === 'turn.end') {
+            const turnId = ev.turn_id;
+            const turnNode = sess.childrenMap[turnId];
+            if (turnNode) {
+                turnNode.endTime = ev.ts * 1000;
+                turnNode.status = 'done';
+            }
+            renderTree();
+        } else if (ev.kind === 'api.start') {
+            const apiId = ev.api_request_id;
+            const turnId = ev.turn_id;
+            const apiNode = {
+                id: apiId,
+                kind: 'api',
+                label: `API: ${ev.provider} (${ev.model})`,
+                startTime: ev.ts * 1000,
+                endTime: null,
+                status: 'running',
+                details: `Provider: ${ev.provider}\nModel: ${ev.model}`,
+                expanded: false
+            };
+            const parentNode = sess.childrenMap[turnId] || sess;
+            parentNode.children.push(apiNode);
+            sess.childrenMap[apiId] = apiNode;
+            renderTree();
+        } else if (ev.kind === 'api.end') {
+            const apiId = ev.api_request_id;
+            const apiNode = sess.childrenMap[apiId];
+            if (apiNode) {
+                apiNode.endTime = ev.ts * 1000;
+                apiNode.status = 'done';
+                if (ev.tokens) {
+                    apiNode.details += `\nTokens: ${JSON.stringify(ev.tokens, null, 2)}`;
+                }
+                if (ev.duration) {
+                    apiNode.details += `\nDuration: ${ev.duration.toFixed(2)}s`;
+                }
+            }
+            renderTree();
+        } else if (ev.kind === 'api.error') {
+            const apiId = ev.api_request_id;
+            const apiNode = sess.childrenMap[apiId];
+            if (apiNode) {
+                apiNode.endTime = ev.ts * 1000;
+                apiNode.status = 'error';
+                apiNode.details += `\nError: ${ev.error}`;
+            }
+            renderTree();
+        } else if (ev.kind === 'tool.start') {
+            const turnId = ev.turn_id;
+            const toolName = ev.tool_name;
+            const toolKey = `${toolName}_${turnId}`;
+            const toolNode = {
+                id: toolKey,
+                kind: 'tool',
+                label: `Tool: ${toolName}`,
+                startTime: ev.ts * 1000,
+                endTime: null,
+                status: 'running',
+                details: `Arguments: ${ev.args}`,
+                expanded: false
+            };
+            const parentNode = sess.childrenMap[turnId] || sess;
+            parentNode.children.push(toolNode);
+            sess.childrenMap[toolKey] = toolNode;
+            renderTree();
+        } else if (ev.kind === 'tool.end') {
+            const turnId = ev.turn_id;
+            const toolName = ev.tool_name;
+            const toolKey = `${toolName}_${turnId}`;
+            const toolNode = sess.childrenMap[toolKey];
+            if (toolNode) {
+                toolNode.endTime = ev.ts * 1000;
+                toolNode.status = ev.is_error ? 'error' : 'done';
+                toolNode.details += `\nResult: ${ev.result}`;
+            }
+            renderTree();
+        } else if (ev.kind === 'subagent.start') {
+            const childId = ev.child_session_id;
+            const parentId = ev.parent_session_id;
+            if (!observedSessions[childId]) {
+                observedSessions[childId] = {
+                    id: childId,
+                    parentId: parentId,
+                    kind: 'subagent',
+                    label: `Subagent: ${_shortId(childId, '_')}`,
+                    startTime: ev.ts * 1000,
+                    endTime: null,
+                    status: 'running',
+                    goal: ev.goal || '',
+                    children: [],
+                    childrenMap: {},
+                    expanded: true
+                };
+            }
+            const parentSess = observedSessions[parentId];
+            if (parentSess) {
+                parentSess.children.push(observedSessions[childId]);
+                parentSess.childrenMap[childId] = observedSessions[childId];
+            }
+            renderTree();
+        } else if (ev.kind === 'subagent.stop') {
+            const childId = ev.child_session_id;
+            const subSess = observedSessions[childId];
+            if (subSess) {
+                subSess.endTime = ev.ts * 1000;
+                subSess.status = ev.status || 'done';
+                subSess.details = `Summary: ${ev.summary}`;
+            }
+            renderTree();
+        } else if (ev.kind.startsWith('health.')) {
+            updateCapabilityHealth(ev.capability, ev.ok, ev.diagnostic);
+        } else if (ev.kind.startsWith('gate.') || ev.kind.startsWith('checkpoint.') || ev.kind.startsWith('rollback.')) {
+            updateGeneralHealth(ev);
+        }
+    }
+
+    function renderTree() {
+        const container = document.getElementById('watch-execution-tree');
+        if (!container) return;
+        
+        const rootSessions = Object.values(observedSessions).filter(s => !s.parentId);
+        
+        if (rootSessions.length === 0) {
+            container.innerHTML = '<div class="watch-empty-state">No execution events captured yet. Run a Hermes turn to see live observability logs.</div>';
+            return;
+        }
+        
+        container.innerHTML = '';
+        rootSessions.forEach(root => {
+            container.appendChild(createTreeNodeDOM(root));
+        });
+    }
+
+    function createTreeNodeDOM(node) {
+        const nodeDiv = document.createElement('div');
+        nodeDiv.className = `tree-node tree-${node.kind}-node`;
+        if (node.expanded) nodeDiv.classList.add('expanded');
+        
+        let elapsedStr = '';
+        const now = Date.now();
+        const start = node.startTime;
+        const end = node.endTime;
+        
+        if (start) {
+            if (end) {
+                elapsedStr = ((end - start) / 1000).toFixed(1) + 's';
+            } else {
+                elapsedStr = ((now - start) / 1000).toFixed(1) + 's';
+                if (!node.timerInterval) {
+                    node.timerInterval = setInterval(() => {
+                        const timerSpan = nodeDiv.querySelector('.tree-node-duration');
+                        if (timerSpan) {
+                            const curElapsed = ((Date.now() - node.startTime) / 1000).toFixed(1) + 's';
+                            timerSpan.textContent = curElapsed;
+                        }
+                    }, 200);
+                }
+            }
+        }
+        
+        if (end && node.timerInterval) {
+            clearInterval(node.timerInterval);
+            node.timerInterval = null;
+        }
+        
+        const headerDiv = document.createElement('div');
+        headerDiv.className = 'tree-node-header';
+        
+        const leftSpan = document.createElement('span');
+        leftSpan.className = 'tree-node-left';
+        
+        const titleSpan = document.createElement('span');
+        titleSpan.className = 'tree-node-title';
+        titleSpan.textContent = node.label || `${node.kind.toUpperCase()}: ${node.id.split('_').slice(-1)[0]}`;
+        leftSpan.appendChild(titleSpan);
+        
+        if (elapsedStr) {
+            const durationSpan = document.createElement('span');
+            durationSpan.className = 'tree-node-duration';
+            durationSpan.textContent = elapsedStr;
+            leftSpan.appendChild(durationSpan);
+        }
+        
+        headerDiv.appendChild(leftSpan);
+        
+        const statusSpan = document.createElement('span');
+        statusSpan.className = `tree-node-status ${node.status}`;
+        statusSpan.textContent = node.status;
+        headerDiv.appendChild(statusSpan);
+        
+        nodeDiv.appendChild(headerDiv);
+        
+        headerDiv.addEventListener('click', (e) => {
+            node.expanded = !node.expanded;
+            nodeDiv.classList.toggle('expanded', node.expanded);
+            e.stopPropagation();
+        });
+        
+        let detailsText = '';
+        if (node.kind === 'subagent') {
+            detailsText = `Goal: ${node.goal}`;
+            if (node.details) detailsText += `\n${node.details}`;
+        } else if (node.details) {
+            detailsText = node.details;
+        }
+        
+        if (detailsText) {
+            const detailsDiv = document.createElement('div');
+            detailsDiv.className = 'tree-node-details';
+            detailsDiv.textContent = detailsText;
+            nodeDiv.appendChild(detailsDiv);
+        }
+        
+        if (node.children && node.children.length > 0) {
+            const childrenContainer = document.createElement('div');
+            childrenContainer.className = 'tree-node-children';
+            node.children.forEach(child => {
+                childrenContainer.appendChild(createTreeNodeDOM(child));
+            });
+            nodeDiv.appendChild(childrenContainer);
+        }
+        
+        return nodeDiv;
+    }
+
+    function updateCapabilityHealth(capability, ok, diagnostic) {
+        const row = document.querySelector(`.watch-health-table tr[data-capability="${capability}"]`);
+        if (row) {
+            const statusTd = row.children[1];
+            const diagTd = row.children[2];
+            if (statusTd) {
+                statusTd.innerHTML = ok ? '<span class="neon-dot online"></span> READY' : '<span class="neon-dot" style="background-color: var(--dusty-rose);"></span> FAILED';
+            }
+            if (diagTd) {
+                diagTd.textContent = diagnostic || (ok ? 'pass' : 'fail');
+            }
+        }
+    }
+
+    function updateGeneralHealth(ev) {
+        const logContainer = document.getElementById('watch-health-log');
+        if (!logContainer) return;
+        
+        if (logContainer.querySelector('div[style*="opacity"]')) {
+            logContainer.innerHTML = '';
+        }
+        
+        const entry = document.createElement('div');
+        entry.style.marginBottom = '6px';
+        entry.style.borderBottom = '1px dashed rgba(26, 26, 24, 0.1)';
+        entry.style.paddingBottom = '4px';
+        
+        const tsStr = new Date(ev.ts * 1000).toLocaleTimeString();
+        
+        let text = '';
+        if (ev.kind === 'gate.result') {
+            const passStr = ev.pass ? 'PASS' : 'FAIL';
+            text = `[${tsStr}] <strong>GATE RESULT: ${passStr}</strong> - ${ev.reason}`;
+            entry.style.color = ev.pass ? 'var(--olive-green)' : 'var(--dusty-rose)';
+        } else if (ev.kind === 'checkpoint.event') {
+            text = `[${tsStr}] <strong>CHECKPOINT:</strong> ${ev.action} (restored to ${ev.restored_to || 'N/A'})`;
+        } else if (ev.kind === 'rollback.event') {
+            text = `[${tsStr}] <strong>ROLLBACK:</strong> reverted to ${ev.to}`;
+            entry.style.color = 'var(--dusty-rose)';
+        } else {
+            text = `[${tsStr}] <strong>EVENT [${ev.kind}]:</strong> ${JSON.stringify(ev)}`;
+        }
+        
+        entry.innerHTML = text;
+        logContainer.appendChild(entry);
+        logContainer.scrollTop = logContainer.scrollHeight;
     }
 
     function initClock() {
@@ -3166,7 +3786,8 @@
         applyTheme();
         applyAppName();
         mountZineDropdowns(document);
-        if (elements.researchToggle) elements.researchToggle.checked = settings.researchModeDefault !== false;
+        syncGeneralSettingsFields();
+
         renderHistoryList();
         loadActiveConversation();
         initEvents();
@@ -3175,9 +3796,9 @@
         setMobileView('workspace');
         // Eager-load bot identities so chat-bubble names/pfps render immediately,
         // and populate the right-rail customization editor.
-        loadBotConfig(false).then(() => { refreshChatAvatars(); renderBotConfigEditor(); loadBotStatus(); });
-        initArtCanvas();
+        loadBotConfig(false).then(() => { refreshChatAvatars(); renderBotConfigEditor(); });
         initBotNetworkControls();
+        initFullscreen();
         startServicesPolling();
     }
 

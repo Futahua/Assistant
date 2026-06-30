@@ -1,4 +1,5 @@
 context_lengths:
+  '@https://inference-api.nousresearch.com/v1/': 262144
   gemini-2.5-flash@https://inference-api.nousresearch.com/v1: 1048576
   stepfun/step-3.7-flash:free@https://inference-api.nousresearch.com/v1: 256000
   stepfun/step-3.7-flash:free@https://inference-api.nousresearch.com/v1/: 256000
